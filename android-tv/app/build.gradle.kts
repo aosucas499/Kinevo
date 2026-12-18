@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "tv.kinevo.player"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "tv.kinevo.player"
@@ -77,7 +77,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     // Motor universal automático desde Maven Central (FFmpeg + libass ASS/PGS + MediaCodec)
-    implementation("dev.jdtech.mpv:libmpv:1.1.0")
+    implementation("dev.jdtech.mpv:libmpv:0.4.1")
 
     // Cliente SMBv2/SMBv3
     implementation("com.hierynomus:smbj:0.13.0")

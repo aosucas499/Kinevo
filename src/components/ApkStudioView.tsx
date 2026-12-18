@@ -84,7 +84,7 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
       <div className="mt-6 flex items-start gap-3 rounded-lg border border-white/[0.1] bg-[#0E1014] px-5 py-4 text-sm text-zinc-300">
         <Info className="mt-0.5 h-5 w-5 shrink-0 text-[#F59E0B]" aria-hidden="true" />
         <p className="leading-relaxed">
-          Esta plataforma web no compila el binario <span className="font-mono text-white">.apk</span> directamente, pero este repositorio ya incluye el proyecto nativo en <span className="font-mono text-white">android-tv/</span> y el flujo <span className="font-mono text-white">.github/workflows/build-apk.yml</span>. Al subirlo a GitHub, <strong>descarga <span className="font-mono text-white">libmpv 1.1.0</span> automáticamente desde Maven Central y publica la APK en Releases sin pasos manuales</strong>.
+          Esta plataforma web no compila el binario <span className="font-mono text-white">.apk</span> directamente, pero este repositorio ya incluye el proyecto nativo en <span className="font-mono text-white">android-tv/</span> y el flujo <span className="font-mono text-white">.github/workflows/build-apk.yml</span>. Al subirlo a GitHub, <strong>descarga <span className="font-mono text-white">libmpv 0.4.1</span> automáticamente desde Maven Central y publica la APK en Releases sin pasos manuales</strong>.
         </p>
       </div>
 
@@ -94,7 +94,7 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
           <p className="font-mono text-xs text-[#F59E0B]">01</p>
           <h2 className="mt-1 font-display text-base font-semibold text-white">Motor libmpv automático</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Gradle descarga <span className="font-mono text-zinc-200">dev.jdtech.mpv:libmpv:1.1.0</span> (FFmpeg + libass para ASS/PGS) directamente desde Maven Central sin subir ningún <span className="font-mono text-zinc-200">.aar</span>.
+            Gradle descarga <span className="font-mono text-zinc-200">dev.jdtech.mpv:libmpv:0.4.1</span> (FFmpeg + libass para ASS/PGS) directamente desde Maven Central sin subir ningún <span className="font-mono text-zinc-200">.aar</span>.
           </p>
         </div>
         <div className="flex flex-col rounded-lg border border-white/[0.08] bg-[#0B0C10] p-5">

@@ -137,8 +137,8 @@ jobs:
     env:
       JAVA_VERSION: '17'
       GRADLE_VERSION: '8.9'
-      ANDROID_COMPILE_SDK: '34'
-      ANDROID_BUILD_TOOLS: '34.0.0'
+      ANDROID_COMPILE_SDK: '35'
+      ANDROID_BUILD_TOOLS: '35.0.0'
 
     steps:
       - name: Descargar repositorio
@@ -251,7 +251,7 @@ jobs:
           body: |
             ## Kinevo para Android TV (TCL C725)
 
-            Compilación automática con motor \`dev.jdtech.mpv:libmpv:1.1.0\` (FFmpeg + \`libass\` para ASS/SSA/PGS) y caché calibrada para **2 GB DDR3 RAM**.
+            Compilación automática con motor \`dev.jdtech.mpv:libmpv:0.4.1\` (FFmpeg + \`libass\` para ASS/SSA/PGS) y caché calibrada para **2 GB DDR3 RAM**.
 
             ### Perfil incluido
             - **Aceleración HW:** \`${settings.hwDecMode}\`
@@ -394,7 +394,7 @@ include(":app")
       language: 'kotlin',
       summary: 'Versiones de Android Gradle Plugin y Kotlin.',
       content: `plugins {
-    id("com.android.application") version "8.5.2" apply false
+    id("com.android.application") version "8.7.3" apply false
     id("org.jetbrains.kotlin.android") version "2.0.20" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
 }
@@ -404,7 +404,7 @@ include(":app")
       path: 'app/build.gradle.kts',
       label: 'app/build.gradle.kts',
       language: 'kotlin',
-      summary: 'Incluye libmpv 1.1.0 desde Maven Central automáticamente, Compose TV, SMBj y firma opcional.',
+      summary: 'Incluye libmpv 0.4.1 desde Maven Central automáticamente, Compose TV, SMBj y firma opcional.',
       content: `plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -413,7 +413,7 @@ include(":app")
 
 android {
     namespace = "tv.kinevo.player"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "tv.kinevo.player"
@@ -484,7 +484,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     // Motor universal automático desde Maven Central (FFmpeg + libass ASS/PGS + MediaCodec)
-    implementation("dev.jdtech.mpv:libmpv:1.1.0")
+    implementation("dev.jdtech.mpv:libmpv:0.4.1")
 
     // Cliente SMBv2/SMBv3
     implementation("com.hierynomus:smbj:0.13.0")
@@ -944,7 +944,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
       content: `# Kinevo — Notas técnicas de compilación
 
 ## Compilación automática en la nube (recomendada)
-GitHub Actions descarga \`dev.jdtech.mpv:libmpv:1.1.0\` directamente desde **Maven Central**, compila la APK Android TV y la publica en **Releases** con \`SHA256SUMS.txt\`.
+GitHub Actions descarga \`dev.jdtech.mpv:libmpv:0.4.1\` directamente desde **Maven Central**, compila la APK Android TV y la publica en **Releases** con \`SHA256SUMS.txt\`.
 
 ## Compilación local (opcional)
 - JDK 17 (Temurin)

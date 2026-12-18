@@ -12,7 +12,7 @@ Su objetivo es sencillo: **abrir cualquier archivo, mostrar subtítulos avanzado
 2. Descarga el archivo `Kinevo-*-android-tv-*.apk` más reciente.
 3. Si deseas comprobar su integridad, verifica su firma con `SHA256SUMS.txt`.
 
-> La APK se compila **automáticamente** en GitHub Actions (`.github/workflows/build-apk.yml`) a partir de la carpeta `android-tv/`, descargando `dev.jdtech.mpv:libmpv:1.1.0` directamente desde **Maven Central** sin ningún paso manual.
+> La APK se compila **automáticamente** en GitHub Actions (`.github/workflows/build-apk.yml`) a partir de la carpeta `android-tv/`, descargando `dev.jdtech.mpv:libmpv:0.4.1` directamente desde **Maven Central** sin ningún paso manual.
 
 ---
 

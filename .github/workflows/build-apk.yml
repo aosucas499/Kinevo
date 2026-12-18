@@ -29,8 +29,8 @@ jobs:
     env:
       JAVA_VERSION: '17'
       GRADLE_VERSION: '8.9'
-      ANDROID_COMPILE_SDK: '34'
-      ANDROID_BUILD_TOOLS: '34.0.0'
+      ANDROID_COMPILE_SDK: '35'
+      ANDROID_BUILD_TOOLS: '35.0.0'
 
     steps:
       - name: Descargar repositorio
@@ -145,7 +145,7 @@ jobs:
           body: |
             ## Kinevo para Android TV (TCL C725)
 
-            Compilación automática con motor `dev.jdtech.mpv:libmpv:1.1.0` (FFmpeg + `libass` para ASS/SSA/PGS) y caché calibrada para **2 GB DDR3 RAM**.
+            Compilación automática con motor `dev.jdtech.mpv:libmpv:0.4.1` (FFmpeg + `libass` para ASS/SSA/PGS) y caché calibrada para **2 GB DDR3 RAM**.
 
             ### Perfil incluido
             - **Aceleración HW:** `mediacodec-copy`
