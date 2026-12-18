@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Etiqueta del Release (ej. v1.0.0). Déjalo vacío para usar "latest".'
+        description: 'Etiqueta del Release (ej. v1.1.0). Déjalo vacío para usar la versión de Gradle.'
         required: false
         type: string
         default: ''
@@ -36,27 +36,36 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Determinar etiqueta y tipo de Release
+      - name: Determinar etiqueta, versión y tipo de Release
         id: meta
         working-directory: .
         run: |
+          APP_VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' android-tv/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')"
+          APP_VERSION="${APP_VERSION:-1.1.0}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version_tag }}" ]]; then
             TAG="${{ inputs.version_tag }}"
-            PRERELEASE="false"
             RELEASE_NAME="Kinevo Android TV ${TAG}"
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
-            PRERELEASE="false"
             RELEASE_NAME="Kinevo Android TV ${TAG}"
           else
-            TAG="latest"
-            PRERELEASE="true"
+            TAG="v${APP_VERSION}"
             SHORT_SHA="$(echo "${GITHUB_SHA}" | cut -c1-7)"
-            RELEASE_NAME="Kinevo Android TV (build ${SHORT_SHA})"
+            RELEASE_NAME="Kinevo Android TV v${APP_VERSION} (build ${SHORT_SHA})"
           fi
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=false" >> "$GITHUB_OUTPUT"
           echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Blindaje — verificar ausencia de exploradores externos
+        working-directory: .
+        run: |
+          if grep -rnE 'OpenDocument|ACTION_OPEN_DOCUMENT|ACTION_GET_CONTENT|ACTION_CREATE_DOCUMENT|createChooser' android-tv/app/src/main; then
+            echo "::error::Se detectó un selector de archivos externo en android-tv/app/src/main. Compilación abortada."
+            exit 1
+          fi
+          echo "OK: Explorador interno verificado sin selectores externos."
 
       - name: Configurar JDK 17
         uses: actions/setup-java@v5
@@ -143,12 +152,18 @@ jobs:
             dist-apk/*.apk
             dist-apk/SHA256SUMS.txt
           body: |
-            ## Kinevo para Android TV (TCL C725)
+            ## Kinevo v${{ steps.meta.outputs.app_version }} para Android TV (TCL C725)
 
-            Compilación automática con motor `dev.jdtech.mpv:libmpv:0.4.1` (FFmpeg + `libass` para ASS/SSA/PGS) y caché calibrada para **2 GB DDR3 RAM**.
+            **Explorador interno sin selectores externos ni copia de archivos.** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
+
+            ### Cómo confirmar que tienes la versión correcta en tu TV
+            - Al abrir Kinevo en el TCL C725, verás **`v${{ steps.meta.outputs.app_version }} · Explorador interno`** arriba a la izquierda.
+            - En Inicio solo aparecen **Discos USB (`/storage/*`)**, **Servidores SMB/NFS guardados**, **Escanear red** y **+ Añadir servidor** (ya no existe el botón antiguo que abría exploradores externos).
+            - Si Android muestra error al actualizar sobre una APK previa, desinstala la versión anterior e instala este `.apk`.
 
             ### Perfil incluido
             - **Aceleración HW:** `mediacodec-copy`
+            - **Red y rebobinado:** Proxy HTTP/1.1 local (`127.0.0.1`) con `Range` en bloques de 512 KB
             - **Caché RAM:** `108 MiB` adelante / `44 MiB` de rebobinado
             - **Audio:** `HDMI eARC passthrough` (AC-3 / E-AC-3 / DTS-HD)
             - **ABIs:** `armeabi-v7a` y `arm64-v8a`

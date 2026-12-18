@@ -223,7 +223,7 @@ export function HomeView({
             USB local y compilación APK
           </h3>
           <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-            Incluye acceso directo a discos USB mediante Storage Access Framework y un flujo de GitHub Actions para generar el archivo APK en la nube sin instalar Android Studio.
+            Incluye explorador interno directo para discos USB (<span className="font-mono text-zinc-200">/storage/*</span>) y un flujo de GitHub Actions blindado que genera la APK v1.1.0 en Releases sin selectores externos.
           </p>
         </div>
       </section>

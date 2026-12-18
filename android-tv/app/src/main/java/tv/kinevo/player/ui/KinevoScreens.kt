@@ -155,7 +155,9 @@ fun TvCardRow(
 
 @Composable
 fun HomeScreen(
+    appVersion: String,
     hasStorageAccess: Boolean,
+    storageNotice: String? = null,
     usbVolumes: List<UsbVolume>,
     servers: List<NetworkServer>,
     onRequestStorageAccess: () -> Unit,
@@ -178,14 +180,26 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Kinevo",
+                        color = AmberCinema,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "v$appVersion · Explorador interno",
+                        color = TextMuted,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(bottom = 5.dp)
+                    )
+                }
                 Text(
-                    text = "Kinevo",
-                    color = AmberCinema,
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Explorador directo USB y red (SMBv2/v3 · NFSv3) sin copiar archivos",
+                    text = "Lectura directa USB (/storage/*) y red SMBv2/v3 · NFSv3 sin copiar archivos",
                     color = TextMuted,
                     fontSize = 13.sp
                 )
@@ -217,8 +231,8 @@ fun HomeScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Activa el acceso a archivos en Android TV para leer /storage/* sin usar exploradores externos.",
-                            color = TextMuted,
+                            text = storageNotice ?: "Activa el acceso a archivos en Android TV para leer /storage/* sin usar exploradores externos.",
+                            color = if (storageNotice != null) AmberCinema else TextMuted,
                             fontSize = 12.sp
                         )
                     }

@@ -6,9 +6,10 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 
 ---
 
-## Qué incluye esta versión
+## Qué incluye esta versión (v1.1.0)
 
-- **Explorador interno USB y red:** no depende del selector de archivos externo ni copia vídeos a la memoria interna de la TV.
+- **Explorador interno USB y red (blindado en CI):** no depende del selector de archivos externo ni copia vídeos a la memoria interna de la TV. El flujo de GitHub Actions aborta la compilación si detecta cualquier selector externo.
+- **Versión visible en pantalla:** en la esquina superior izquierda verás **`v1.1.0 · Explorador interno`** para confirmar al instante que tienes instalada la compilación correcta.
 - **Lectura USB directa (`/storage/*`):** detecta tus pendrives y discos externos conectados al TCL C725.
 - **Streaming real sin copia (`127.0.0.1` HTTP Range):** proxy local de bajo consumo que entrega únicamente el tramo de 512 KB que necesita `libmpv` para reproducir y rebobinar al instante.
 - **SMBv2/SMBv3 y NFSv3 nativos:** con escáner automático de equipos en la red local (puertos `445` y `2049`) y guardado de servidores favoritos en el propio televisor.
@@ -21,8 +22,10 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 ## Descargar la APK lista para instalar
 
 1. Entra en la pestaña **Releases** de este repositorio en GitHub.
-2. Descarga el archivo `Kinevo-*-android-tv-*.apk` más reciente.
+2. Descarga el archivo `Kinevo-v1.1.0-android-tv-*.apk` más reciente.
 3. Si deseas comprobar su integridad, verifica su firma con `SHA256SUMS.txt`.
+
+> Si al pulsar en tu TV todavía aparece un selector de exploradores externos, estás ejecutando la versión antigua (`1.0.0`). Desinstálala e instala la nueva **v1.1.0** desde **Releases**.
 
 > La APK se compila **automáticamente** en GitHub Actions (`.github/workflows/build-apk.yml`) a partir de `android-tv/`, descargando `libmpv 0.4.1`, `smbj` y `nfs-client` desde **Maven Central** sin pasos manuales.
 
@@ -74,6 +77,6 @@ Al abrir Kinevo en Android TV 11 verás el botón **Conceder permiso** si aún n
 ## Generación automática en Releases
 
 `.github/workflows/build-apk.yml` se ejecuta automáticamente en cada:
-- **Push a `main`** → actualiza el release continuo `latest`.
-- **Etiqueta de versión** (`git tag v1.0.0 && git push origin v1.0.0`) → publica un Release oficial.
+- **Push a `main`** → actualiza el Release **`v1.1.0`** con el número de versión leído de `android-tv/app/build.gradle.kts`.
+- **Etiqueta de versión** (`git tag v1.1.0 && git push origin v1.1.0`) → publica un Release oficial con esa etiqueta.
 - **Ejecución manual** desde **Actions → Generar APK Android TV y publicar Release**.

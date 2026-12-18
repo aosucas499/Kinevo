@@ -92,7 +92,9 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var store: KinevoStore
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
+    private var appVersion by mutableStateOf("1.1.0")
     private var hasStorageAccess by mutableStateOf(true)
+    private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
     private var servers by mutableStateOf<List<NetworkServer>>(emptyList())
 
@@ -133,6 +135,11 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         store = KinevoStore(this)
         KinevoMpvEngine.init(this)
         LocalRangeProxy.ensureStarted()
+
+        appVersion = runCatching {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1.0"
+        }.getOrDefault("1.1.0")
 
         refreshStorageState()
         servers = store.loadServers()
@@ -257,7 +264,9 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
             when (currentScreen) {
                 TvScreen.HOME -> HomeScreen(
+                    appVersion = appVersion,
                     hasStorageAccess = hasStorageAccess,
+                    storageNotice = storageNotice,
                     usbVolumes = usbVolumes,
                     servers = servers,
                     onRequestStorageAccess = { requestAllFilesAccess() },
@@ -593,18 +602,29 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun refreshStorageState() {
         hasStorageAccess = UsbBrowserClient.hasAllFilesAccess()
+        if (hasStorageAccess) {
+            storageNotice = null
+        }
         usbVolumes = UsbBrowserClient.listVolumes(this)
     }
 
     private fun requestAllFilesAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-                startActivity(intent)
-            }.onFailure {
-                runCatching { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            val appIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            val generalIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            val launched = when {
+                appIntent.resolveActivity(packageManager) != null ->
+                    runCatching { startActivity(appIntent) }.isSuccess
+                generalIntent.resolveActivity(packageManager) != null ->
+                    runCatching { startActivity(generalIntent) }.isSuccess
+                else -> false
+            }
+            storageNotice = if (launched) {
+                null
+            } else {
+                "En TCL C725 abre Ajustes → Aplicaciones → Kinevo → Permisos y activa el acceso a archivos."
             }
         }
     }
