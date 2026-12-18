@@ -84,7 +84,7 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
       <div className="mt-6 flex items-start gap-3 rounded-lg border border-white/[0.1] bg-[#0E1014] px-5 py-4 text-sm text-zinc-300">
         <Info className="mt-0.5 h-5 w-5 shrink-0 text-[#F59E0B]" aria-hidden="true" />
         <p className="leading-relaxed">
-          Esta plataforma web no compila el binario <span className="font-mono text-white">.apk</span> directamente, pero este repositorio ya incluye el proyecto nativo en <span className="font-mono text-white">android-tv/</span> y el flujo <span className="font-mono text-white">.github/workflows/build-apk.yml</span>. Al subirlo a GitHub, <strong>descarga <span className="font-mono text-white">libmpv 0.4.1</span> automáticamente desde Maven Central y publica la APK en Releases sin pasos manuales</strong>.
+          Esta versión incluye un <strong>explorador interno directo de USB (<span className="font-mono text-white">/storage/*</span>), SMBv2/v3 y NFSv3</strong> con proxy HTTP local (<span className="font-mono text-white">127.0.0.1</span>) con <span className="font-mono text-white">Range</span>, escáner LAN, auto-subtítulos ASS/SRT y memoria de posición. Al subir el repo a GitHub, Actions compila y publica la APK automáticamente en Releases.
         </p>
       </div>
 
@@ -92,16 +92,23 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
       <div className="mt-6 grid gap-4 md:grid-cols-3">
         <div className="flex flex-col rounded-lg border border-white/[0.08] bg-[#0B0C10] p-5">
           <p className="font-mono text-xs text-[#F59E0B]">01</p>
-          <h2 className="mt-1 font-display text-base font-semibold text-white">Motor libmpv automático</h2>
+          <h2 className="mt-1 font-display text-base font-semibold text-white">Sin copias ni selector externo</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Gradle descarga <span className="font-mono text-zinc-200">dev.jdtech.mpv:libmpv:0.4.1</span> (FFmpeg + libass para ASS/PGS) directamente desde Maven Central sin subir ningún <span className="font-mono text-zinc-200">.aar</span>.
+            Reproduce SMB (<span className="font-mono text-zinc-200">smbj</span>), NFSv3 (<span className="font-mono text-zinc-200">nfs-client</span>) y discos USB directamente mediante bloques de 512 KB en <span className="font-mono text-zinc-200">127.0.0.1</span>.
           </p>
+          <button
+            type="button"
+            onClick={() => setActivePath('app/src/main/java/tv/kinevo/player/network/LocalRangeProxy.kt')}
+            className="tv-focusable mt-auto pt-3 text-left text-xs font-medium text-[#F59E0B] hover:text-[#FBBF24]"
+          >
+            Ver LocalRangeProxy.kt →
+          </button>
         </div>
         <div className="flex flex-col rounded-lg border border-white/[0.08] bg-[#0B0C10] p-5">
           <p className="font-mono text-xs text-[#F59E0B]">02</p>
           <h2 className="mt-1 font-display text-base font-semibold text-white">Publica la APK en Releases</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Cada push a <span className="font-mono text-zinc-200">main</span>, etiqueta <span className="font-mono text-zinc-200">v1.0.0</span> o ejecución manual genera la APK y su <span className="font-mono text-zinc-200">SHA256SUMS.txt</span> en GitHub Releases.
+            Cada push a <span className="font-mono text-zinc-200">main</span>, etiqueta <span className="font-mono text-zinc-200">v1.0.0</span> o ejecución manual genera la APK con <span className="font-mono text-zinc-200">libmpv 0.4.1</span> y su <span className="font-mono text-zinc-200">SHA256SUMS.txt</span>.
           </p>
           <button
             type="button"
@@ -115,7 +122,7 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
           <p className="font-mono text-xs text-[#F59E0B]">03</p>
           <h2 className="mt-1 font-display text-base font-semibold text-white">Guía lista para usuarios</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Incluye un <span className="font-mono text-zinc-200">README.md</span> claro con descarga desde Releases, instalación por USB/Send Files to TV/ADB y ajustes TCL C725.
+            Incluye el <span className="font-mono text-zinc-200">README.md</span> con instalación, permiso USB directo en Android TV 11, ajustes TCL C725 y controles del mando.
           </p>
           <button
             type="button"

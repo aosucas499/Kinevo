@@ -63,6 +63,9 @@ android {
         resources.excludes += setOf(
             "/META-INF/{AL2.0,LGPL2.1}",
             "META-INF/DEPENDENCIES",
+            "META-INF/LICENSE*",
+            "META-INF/NOTICE*",
+            "META-INF/INDEX.LIST",
             "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         )
     }
@@ -79,9 +82,10 @@ dependencies {
     // Motor universal automático desde Maven Central (FFmpeg + libass ASS/PGS + MediaCodec)
     implementation("dev.jdtech.mpv:libmpv:0.4.1")
 
-    // Cliente SMBv2/SMBv3
+    // Cliente SMBv2/SMBv3 directo (sin copiar archivos)
     implementation("com.hierynomus:smbj:0.13.0")
 
-    // Almacenamiento USB (Storage Access Framework)
-    implementation("androidx.documentfile:documentfile:1.0.1")
+    // Cliente NFSv3 directo (RFC 1813, sin copiar archivos)
+    implementation("com.emc.ecs:nfs-client:1.1.0")
+    implementation("org.slf4j:slf4j-nop:2.0.16")
 }

@@ -2,7 +2,19 @@
 
 **Kinevo** es un reproductor de vídeo minimalista en negro OLED y acento ámbar pensado especialmente para **Android TV** y calibrado para el televisor **TCL C725**.
 
-Su objetivo es sencillo: **abrir cualquier archivo, mostrar subtítulos avanzados (ASS, SSA, PGS, SRT) sin perder formato y reproducir por red local (SMB o NFS) o USB sin cortes ni saturar la memoria del televisor.**
+Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y servidores de red (Samba SMBv2/v3 y NFSv3) sin salir de la app, sin copiar archivos y con subtítulos avanzados (ASS, SSA, PGS, SRT).**
+
+---
+
+## Qué incluye esta versión
+
+- **Explorador interno USB y red:** no depende del selector de archivos externo ni copia vídeos a la memoria interna de la TV.
+- **Lectura USB directa (`/storage/*`):** detecta tus pendrives y discos externos conectados al TCL C725.
+- **Streaming real sin copia (`127.0.0.1` HTTP Range):** proxy local de bajo consumo que entrega únicamente el tramo de 512 KB que necesita `libmpv` para reproducir y rebobinar al instante.
+- **SMBv2/SMBv3 y NFSv3 nativos:** con escáner automático de equipos en la red local (puertos `445` y `2049`) y guardado de servidores favoritos en el propio televisor.
+- **Subtítulos automáticos:** detecta archivos `.ass`, `.ssa`, `.srt` y `.vtt` con el mismo nombre dentro de la misma carpeta USB, SMB o NFS y los añade al reproductor automáticamente.
+- **Memoria de navegación:** recuerda la última carpeta abierta y el minuto exacto donde dejaste cada vídeo para reanudarlo con un clic.
+- **Reproductor universal (`libmpv 0.4.1`):** aceleración `mediacodec-copy`, cambio de pista de audio, subtítulos y ajuste de retardo desde el mando a distancia.
 
 ---
 
@@ -12,7 +24,7 @@ Su objetivo es sencillo: **abrir cualquier archivo, mostrar subtítulos avanzado
 2. Descarga el archivo `Kinevo-*-android-tv-*.apk` más reciente.
 3. Si deseas comprobar su integridad, verifica su firma con `SHA256SUMS.txt`.
 
-> La APK se compila **automáticamente** en GitHub Actions (`.github/workflows/build-apk.yml`) a partir de la carpeta `android-tv/`, descargando `dev.jdtech.mpv:libmpv:0.4.1` directamente desde **Maven Central** sin ningún paso manual.
+> La APK se compila **automáticamente** en GitHub Actions (`.github/workflows/build-apk.yml`) a partir de `android-tv/`, descargando `libmpv 0.4.1`, `smbj` y `nfs-client` desde **Maven Central** sin pasos manuales.
 
 ---
 
@@ -24,13 +36,16 @@ Su objetivo es sencillo: **abrir cualquier archivo, mostrar subtítulos avanzado
 3. Entra en **Ajustes → Aplicaciones → Seguridad y restricciones → Fuentes desconocidas** y autoriza tu explorador de archivos (*Solid Explorer*, *FX* o *Send Files to TV*).
 
 ### Paso 2. Instalar la APK
-- **Por USB:** copia el `.apk` a un pendrive, conéctalo al TCL C725, ábrelo con tu explorador y pulsa **Instalar**.
+- **Por USB:** copia el `.apk` a un pendrive, conéctalo al TCL C725, ábrelo y pulsa **Instalar**.
 - **Sin cables:** envía la APK desde el móvil o PC con *Send Files to TV*.
 - **Por ADB:**
   ```bash
   adb connect <IP_DE_TU_TV>:5555
   adb install -r Kinevo-latest-android-tv-debug.apk
   ```
+
+### Paso 3. Activar lectura directa de USB (una sola vez)
+Al abrir Kinevo en Android TV 11 verás el botón **Conceder permiso** si aún no has autorizado acceso a todos los archivos. Actívalo una vez y podrás navegar directamente por `/storage/*` sin que el sistema copie el vídeo.
 
 ---
 
@@ -40,16 +55,25 @@ Su objetivo es sencillo: **abrir cualquier archivo, mostrar subtítulos avanzado
 | :--- | :--- |
 | **Películas 4K Remux (alto bitrate)** | Usa **Wi-Fi 5 GHz (802.11ac)**. El puerto Ethernet del C725 está limitado a 100 Mbps (~92 Mbps reales). |
 | **Conexión a NAS o PC** | Prioriza **NFSv3** (menor consumo de CPU). Si usas Samba, activa **SMBv3**. |
-| **Caché de memoria (2 GB DDR3)** | Mantén la suma por debajo de **160 MiB** (perfil incluido: **108 MiB** adelante / **44 MiB** atrás). |
-| **Aceleración por hardware** | Usa `mediacodec-copy` (predeterminado) para máxima estabilidad con ASS y 4K 10-bit. |
+| **Caché de memoria (2 GB DDR3)** | Perfil incluido: **108 MiB** adelante / **44 MiB** atrás (sin superar 160 MiB). |
+| **Aceleración por hardware** | `mediacodec-copy` (predeterminado) para máxima estabilidad con ASS y 4K 10-bit. |
+
+---
+
+## Controles del mando durante la reproducción
+
+| Botón | Acción |
+| :--- | :--- |
+| **Flechas Izquierda / Derecha** | Retroceder / avanzar 10 s (con OSD oculto) o mover foco entre botones (con OSD visible) |
+| **Rebobinar / Avance rápido** | Retroceder / avanzar 10 s al instante |
+| **OK / Play-Pausa** | Mostrar controles o pausar/reanudar |
+| **Atrás** | Cerrar panel, salir del vídeo (guardando el minuto) o subir de carpeta |
 
 ---
 
 ## Generación automática en Releases
 
-El flujo `.github/workflows/build-apk.yml` se ejecuta automáticamente en cada:
+`.github/workflows/build-apk.yml` se ejecuta automáticamente en cada:
 - **Push a `main`** → actualiza el release continuo `latest`.
 - **Etiqueta de versión** (`git tag v1.0.0 && git push origin v1.0.0`) → publica un Release oficial.
 - **Ejecución manual** desde **Actions → Generar APK Android TV y publicar Release**.
-
-*(Opcional) Para firmar una APK Release*, añade los secretos `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` y `KEY_PASSWORD` en **Settings → Secrets and variables → Actions**. Si no existen, publica automáticamente una APK debug instalable.

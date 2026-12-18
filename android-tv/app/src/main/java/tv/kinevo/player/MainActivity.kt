@@ -2,14 +2,15 @@ package tv.kinevo.player
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,94 +18,566 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tv.kinevo.player.engine.KinevoMpvEngine
+import tv.kinevo.player.network.BrowserEntry
+import tv.kinevo.player.network.DiscoveredHost
+import tv.kinevo.player.network.LanScanner
+import tv.kinevo.player.network.LocalRangeProxy
+import tv.kinevo.player.network.MediaFormats
+import tv.kinevo.player.network.NetworkServer
+import tv.kinevo.player.network.NfsBrowserClient
+import tv.kinevo.player.network.PlaybackProgress
+import tv.kinevo.player.network.SmbBrowserClient
+import tv.kinevo.player.network.SourceProtocol
+import tv.kinevo.player.network.TrackInfo
+import tv.kinevo.player.network.UsbBrowserClient
+import tv.kinevo.player.network.UsbVolume
+import tv.kinevo.player.storage.KinevoStore
+import tv.kinevo.player.ui.AddServerScreen
+import tv.kinevo.player.ui.AmberCinema
+import tv.kinevo.player.ui.BrowserScreen
+import tv.kinevo.player.ui.HomeScreen
+import tv.kinevo.player.ui.ScannerScreen
+import tv.kinevo.player.ui.SurfaceDark
+import tv.kinevo.player.ui.TextMuted
+import tv.kinevo.player.ui.TvActionButton
+import tv.kinevo.player.ui.TvCardRow
+import java.io.File
+
+private enum class TvScreen { HOME, SCANNER, ADD_SERVER, BROWSER, PLAYER }
+private enum class PlayerPanel { NONE, AUDIO, SUBS }
+
+private data class ActiveSource(
+    val id: String,
+    val title: String,
+    val protocol: SourceProtocol,
+    val rootPath: String,
+    val server: NetworkServer? = null
+)
 
 class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
-    private var isPlayingVideo by mutableStateOf(false)
-    private var pendingUri: String? = null
+    private lateinit var store: KinevoStore
+
+    private var currentScreen by mutableStateOf(TvScreen.HOME)
+    private var hasStorageAccess by mutableStateOf(true)
+    private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
+    private var servers by mutableStateOf<List<NetworkServer>>(emptyList())
+
+    private var scannerRunning by mutableStateOf(false)
+    private var discoveredHosts by mutableStateOf<List<DiscoveredHost>>(emptyList())
+    private var prefillHost by mutableStateOf("")
+    private var prefillProtocol by mutableStateOf(SourceProtocol.SMB)
+
+    private var activeSource by mutableStateOf<ActiveSource?>(null)
+    private var currentPath by mutableStateOf("")
+    private var browserLoading by mutableStateOf(false)
+    private var browserError by mutableStateOf<String?>(null)
+    private var browserSiblings by mutableStateOf<List<BrowserEntry>>(emptyList())
+    private var resumeCandidate by mutableStateOf<Pair<BrowserEntry, PlaybackProgress>?>(null)
+
+    private var playingTitle by mutableStateOf("")
+    private var playingSourceLabel by mutableStateOf("")
+    private var playingProgressKey by mutableStateOf("")
+    private var playingUri by mutableStateOf<String?>(null)
+    private var pendingSubs by mutableStateOf<List<String>>(emptyList())
+    private var pendingStartSec by mutableDoubleStateOf(0.0)
+    private var playerTime by mutableDoubleStateOf(0.0)
+    private var playerDuration by mutableDoubleStateOf(0.0)
+    private var playerPaused by mutableStateOf(false)
+    private var osdVisible by mutableStateOf(true)
+    private var osdTouchAt by mutableLongStateOf(0L)
+    private var playerPanel by mutableStateOf(PlayerPanel.NONE)
+    private var audioTracks by mutableStateOf<List<TrackInfo>>(emptyList())
+    private var subTracks by mutableStateOf<List<TrackInfo>>(emptyList())
+    private var subDelayMs by mutableIntStateOf(0)
+    private var audioDelayMs by mutableIntStateOf(0)
+    private var surfaceReady by mutableStateOf(false)
+    private var navigateUpAction: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        store = KinevoStore(this)
         KinevoMpvEngine.init(this)
-        handleIncomingIntent(intent)
+        LocalRangeProxy.ensureStarted()
+
+        refreshStorageState()
+        servers = store.loadServers()
+
+        // Soporte si el usuario abre un vídeo directamente desde otro lugar
+        intent?.data?.let { uri ->
+            startPlayback(
+                title = uri.lastPathSegment ?: "Vídeo",
+                sourceLabel = "Directo",
+                progressKey = uri.toString(),
+                uri = uri.toString(),
+                subUris = emptyList(),
+                startAt = 0.0
+            )
+        }
 
         setContent {
-            val openVideoLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.OpenDocument()
-            ) { uri: Uri? ->
-                uri?.let {
-                    runCatching {
-                        contentResolver.takePersistableUriPermission(
-                            it,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        )
+            val scope = rememberCoroutineScope()
+
+            fun loadDirectory(source: ActiveSource, path: String) {
+                activeSource = source
+                currentPath = path
+                currentScreen = TvScreen.BROWSER
+                browserLoading = true
+                browserError = null
+                browserSiblings = emptyList()
+                store.saveLastPath(source.id, path)
+
+                scope.launch {
+                    val result = runCatching {
+                        withContext(Dispatchers.IO) {
+                            when (source.protocol) {
+                                SourceProtocol.USB -> UsbBrowserClient.listDirectory(path)
+                                SourceProtocol.SMB -> SmbBrowserClient.listDirectory(source.server!!, path)
+                                SourceProtocol.NFS -> NfsBrowserClient.listDirectory(source.server!!, path)
+                            }
+                        }
                     }
-                    playUri(it.toString())
+                    result.onSuccess { list ->
+                        browserSiblings = list
+                        browserLoading = false
+                    }.onFailure { err ->
+                        browserError = err.message ?: "Error de conexión"
+                        browserLoading = false
+                    }
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF050507))
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        SurfaceView(ctx).apply {
-                            holder.addCallback(this@MainActivity)
+            fun navigateUpInBrowser() {
+                val active = activeSource ?: return
+                val parent = computeParentPath(active, currentPath)
+                if (parent == null) {
+                    currentScreen = TvScreen.HOME
+                } else {
+                    loadDirectory(active, parent)
+                }
+            }
+            navigateUpAction = { navigateUpInBrowser() }
+
+            fun openVideoEntry(source: ActiveSource, entry: BrowserEntry, startAt: Double) {
+                val matchingSubs = MediaFormats.findMatchingSubtitles(entry.name, browserSiblings)
+                val progressKey = "${source.id}:${entry.path}"
+                LocalRangeProxy.clearAll()
+
+                val videoUri: String
+                val subUris: List<String>
+                val label: String
+
+                when (source.protocol) {
+                    SourceProtocol.USB -> {
+                        videoUri = entry.path
+                        subUris = matchingSubs.map { it.path }
+                        label = "USB directo"
+                    }
+                    SourceProtocol.SMB -> {
+                        val srv = source.server ?: return
+                        videoUri = LocalRangeProxy.register(SmbBrowserClient.createStreamSource(srv, entry))
+                        subUris = matchingSubs.map { sub ->
+                            LocalRangeProxy.register(SmbBrowserClient.createStreamSource(srv, sub))
                         }
+                        label = "SMBv2/v3 · Range"
+                    }
+                    SourceProtocol.NFS -> {
+                        val srv = source.server ?: return
+                        videoUri = LocalRangeProxy.register(NfsBrowserClient.createStreamSource(srv, entry))
+                        subUris = matchingSubs.map { sub ->
+                            LocalRangeProxy.register(NfsBrowserClient.createStreamSource(srv, sub))
+                        }
+                        label = "NFSv3 · Range"
+                    }
+                }
+
+                startPlayback(
+                    title = entry.name,
+                    sourceLabel = label,
+                    progressKey = progressKey,
+                    uri = videoUri,
+                    subUris = subUris,
+                    startAt = startAt
+                )
+            }
+
+            // Sondeo ligero de tiempo y guardado automático cada 5s
+            LaunchedEffect(currentScreen) {
+                var ticks = 0
+                while (currentScreen == TvScreen.PLAYER) {
+                    playerTime = KinevoMpvEngine.getTimePos()
+                    playerDuration = KinevoMpvEngine.getDuration()
+                    playerPaused = KinevoMpvEngine.isPaused()
+                    ticks++
+                    if (ticks % 5 == 0 && playingProgressKey.isNotBlank()) {
+                        store.saveProgress(playingProgressKey, playerTime, playerDuration)
+                    }
+                    if (osdVisible && !playerPaused && playerPanel == PlayerPanel.NONE &&
+                        System.currentTimeMillis() - osdTouchAt > 4500L
+                    ) {
+                        osdVisible = false
+                    }
+                    delay(1000L)
+                }
+            }
+
+            when (currentScreen) {
+                TvScreen.HOME -> HomeScreen(
+                    hasStorageAccess = hasStorageAccess,
+                    usbVolumes = usbVolumes,
+                    servers = servers,
+                    onRequestStorageAccess = { requestAllFilesAccess() },
+                    onRefreshUsb = { refreshStorageState() },
+                    onOpenUsb = { vol ->
+                        val src = ActiveSource(vol.id, vol.label, SourceProtocol.USB, vol.path)
+                        val remembered = store.getLastPath(vol.id, vol.path)
+                        val startDir = if (File(remembered).exists()) remembered else vol.path
+                        loadDirectory(src, startDir)
+                    },
+                    onOpenServer = { srv ->
+                        val src = ActiveSource(srv.id, srv.name, srv.protocol, "", srv)
+                        val remembered = store.getLastPath(srv.id, "")
+                        loadDirectory(src, remembered)
+                    },
+                    onDeleteServer = { srv ->
+                        servers = store.deleteServer(srv.id)
+                    },
+                    onScanLan = {
+                        currentScreen = TvScreen.SCANNER
+                        scannerRunning = true
+                        discoveredHosts = emptyList()
+                        scope.launch {
+                            discoveredHosts = LanScanner.scan()
+                            scannerRunning = false
+                        }
+                    },
+                    onAddServer = {
+                        prefillHost = ""
+                        prefillProtocol = SourceProtocol.SMB
+                        currentScreen = TvScreen.ADD_SERVER
                     }
                 )
 
-                if (!isPlayingVideo) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 48.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.Start
-                    ) {
-                        Text(
-                            text = "Kinevo",
-                            color = Color(0xFFF59E0B),
-                            fontSize = 42.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "Perfil TCL C725 · mediacodec-copy · Caché 108 / -44 MiB",
-                            color = Color(0xFFA1A1AA),
-                            fontSize = 15.sp
-                        )
-                        Spacer(Modifier.height(28.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Button(
-                                onClick = {
-                                    openVideoLauncher.launch(arrayOf("video/*", "application/x-matroska"))
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFF59E0B),
-                                    contentColor = Color(0xFF09090B)
+                TvScreen.SCANNER -> ScannerScreen(
+                    scanning = scannerRunning,
+                    hosts = discoveredHosts,
+                    onRescan = {
+                        if (!scannerRunning) {
+                            scannerRunning = true
+                            scope.launch {
+                                discoveredHosts = LanScanner.scan()
+                                scannerRunning = false
+                            }
+                        }
+                    },
+                    onPickHost = { ip, proto ->
+                        prefillHost = ip
+                        prefillProtocol = proto
+                        currentScreen = TvScreen.ADD_SERVER
+                    },
+                    onBack = { currentScreen = TvScreen.HOME }
+                )
+
+                TvScreen.ADD_SERVER -> AddServerScreen(
+                    initialHost = prefillHost,
+                    initialProtocol = prefillProtocol,
+                    onSave = { srv ->
+                        servers = store.upsertServer(srv)
+                        val src = ActiveSource(srv.id, srv.name, srv.protocol, "", srv)
+                        loadDirectory(src, "")
+                    },
+                    onCancel = { currentScreen = TvScreen.HOME }
+                )
+
+                TvScreen.BROWSER -> {
+                    val src = activeSource
+                    val visibleEntries = browserSiblings.filter { it.isDirectory || it.isVideo }
+                    BrowserScreen(
+                        sourceTitle = src?.title.orEmpty(),
+                        protocolLabel = when (src?.protocol) {
+                            SourceProtocol.USB -> "USB directo"
+                            SourceProtocol.NFS -> "NFSv3"
+                            else -> "SMBv2/v3"
+                        },
+                        currentPath = currentPath,
+                        loading = browserLoading,
+                        errorMsg = browserError,
+                        entries = visibleEntries,
+                        allSiblings = browserSiblings,
+                        progressLookup = { entry ->
+                            if (src == null) null else store.getProgress("${src.id}:${entry.path}")
+                        },
+                        resumeCandidate = resumeCandidate,
+                        onBackToSources = {
+                            resumeCandidate = null
+                            currentScreen = TvScreen.HOME
+                        },
+                        onGoUp = {
+                            val active = activeSource ?: return@BrowserScreen
+                            val parent = computeParentPath(active, currentPath)
+                            if (parent == null) {
+                                currentScreen = TvScreen.HOME
+                            } else {
+                                loadDirectory(active, parent)
+                            }
+                        },
+                        onRefresh = {
+                            val active = activeSource ?: return@BrowserScreen
+                            loadDirectory(active, currentPath)
+                        },
+                        onSelectEntry = { entry ->
+                            val active = activeSource ?: return@BrowserScreen
+                            if (entry.isDirectory) {
+                                loadDirectory(active, entry.path)
+                            } else {
+                                val saved = store.getProgress("${active.id}:${entry.path}")
+                                if (saved != null) {
+                                    resumeCandidate = entry to saved
+                                } else {
+                                    openVideoEntry(active, entry, 0.0)
+                                }
+                            }
+                        },
+                        onConfirmResume = { shouldResume ->
+                            val active = activeSource ?: return@BrowserScreen
+                            val pair = resumeCandidate ?: return@BrowserScreen
+                            resumeCandidate = null
+                            openVideoEntry(active, pair.first, if (shouldResume) pair.second.positionSec else 0.0)
+                        },
+                        onDismissResume = { resumeCandidate = null }
+                    )
+                }
+
+                TvScreen.PLAYER -> Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(this@MainActivity)
+                            }
+                        }
+                    )
+
+                    if (osdVisible) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xC0000000), Color.Transparent, Color(0xD9000000))
+                                    )
                                 )
+                                .padding(horizontal = 36.dp, vertical = 26.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Abrir vídeo USB / Local", fontWeight = FontWeight.SemiBold)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = playingSourceLabel,
+                                        color = AmberCinema,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Text(
+                                        text = playingTitle,
+                                        color = Color.White,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TvActionButton(
+                                    text = "Cerrar",
+                                    onClick = { exitPlayer() }
+                                )
+                            }
+
+                            Column {
+                                val pct = if (playerDuration > 0.0) (playerTime / playerDuration).toFloat().coerceIn(0f, 1f) else 0f
+                                LinearProgressIndicator(
+                                    progress = { pct },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp),
+                                    color = AmberCinema,
+                                    trackColor = Color(0x33FFFFFF)
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${MediaFormats.formatTime(playerTime)} / ${MediaFormats.formatTime(playerDuration)}",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TvActionButton(text = "-30s", onClick = { touchOsd(); KinevoMpvEngine.seekBy(-30) })
+                                        TvActionButton(text = "-10s", onClick = { touchOsd(); KinevoMpvEngine.seekBy(-10) })
+                                        TvActionButton(
+                                            text = if (playerPaused) "Reanudar" else "Pausa",
+                                            primary = true,
+                                            onClick = { touchOsd(); KinevoMpvEngine.togglePause() }
+                                        )
+                                        TvActionButton(text = "+10s", onClick = { touchOsd(); KinevoMpvEngine.seekBy(10) })
+                                        TvActionButton(text = "+30s", onClick = { touchOsd(); KinevoMpvEngine.seekBy(30) })
+                                        TvActionButton(text = "Audio", onClick = {
+                                            touchOsd()
+                                            audioTracks = KinevoMpvEngine.listTracks("audio")
+                                            audioDelayMs = KinevoMpvEngine.getAudioDelayMs()
+                                            playerPanel = if (playerPanel == PlayerPanel.AUDIO) PlayerPanel.NONE else PlayerPanel.AUDIO
+                                        })
+                                        TvActionButton(text = "Subtítulos", onClick = {
+                                            touchOsd()
+                                            subTracks = KinevoMpvEngine.listTracks("sub")
+                                            subDelayMs = KinevoMpvEngine.getSubDelayMs()
+                                            playerPanel = if (playerPanel == PlayerPanel.SUBS) PlayerPanel.NONE else PlayerPanel.SUBS
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (playerPanel != PlayerPanel.NONE) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(24.dp)
+                                .fillMaxWidth(0.38f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = SurfaceDark
+                        ) {
+                            Column(modifier = Modifier.padding(20.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        if (playerPanel == PlayerPanel.AUDIO) "Pistas de audio" else "Subtítulos",
+                                        color = Color.White,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    TvActionButton(text = "Cerrar", onClick = { playerPanel = PlayerPanel.NONE })
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                if (playerPanel == PlayerPanel.SUBS) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TvActionButton(text = "-100 ms", onClick = {
+                                            subDelayMs -= 100
+                                            KinevoMpvEngine.setSubDelayMs(subDelayMs)
+                                        })
+                                        Text(
+                                            "${subDelayMs} ms",
+                                            color = AmberCinema,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.align(Alignment.CenterVertically)
+                                        )
+                                        TvActionButton(text = "+100 ms", onClick = {
+                                            subDelayMs += 100
+                                            KinevoMpvEngine.setSubDelayMs(subDelayMs)
+                                        })
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        item {
+                                            TvCardRow(
+                                                title = "Desactivar subtítulos",
+                                                subtitle = "",
+                                                onClick = { KinevoMpvEngine.selectSubtitleTrack(null); playerPanel = PlayerPanel.NONE }
+                                            )
+                                        }
+                                        items(subTracks, key = { "sub-${it.id}" }) { t ->
+                                            val label = t.title.ifBlank { "Pista ${t.id}" }
+                                            TvCardRow(
+                                                title = label,
+                                                subtitle = "${t.lang.ifBlank { "und" }} · ${t.codec}",
+                                                badge = if (t.selected) "ACTIVA" else "",
+                                                onClick = { KinevoMpvEngine.selectSubtitleTrack(t.id); playerPanel = PlayerPanel.NONE }
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TvActionButton(text = "-50 ms", onClick = {
+                                            audioDelayMs -= 50
+                                            KinevoMpvEngine.setAudioDelayMs(audioDelayMs)
+                                        })
+                                        Text(
+                                            "${audioDelayMs} ms",
+                                            color = AmberCinema,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.align(Alignment.CenterVertically)
+                                        )
+                                        TvActionButton(text = "+50 ms", onClick = {
+                                            audioDelayMs += 50
+                                            KinevoMpvEngine.setAudioDelayMs(audioDelayMs)
+                                        })
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(audioTracks, key = { "aud-${it.id}" }) { t ->
+                                            val label = t.title.ifBlank { "Pista ${t.id}" }
+                                            TvCardRow(
+                                                title = label,
+                                                subtitle = "${t.lang.ifBlank { "und" }} · ${t.codec}",
+                                                badge = if (t.selected) "ACTIVA" else "",
+                                                onClick = { KinevoMpvEngine.selectAudioTrack(t.id); playerPanel = PlayerPanel.NONE }
+                                            )
+                                        }
+                                        if (audioTracks.isEmpty()) {
+                                            item {
+                                                Text("No se detectaron pistas adicionales.", color = TextMuted, fontSize = 13.sp)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -113,59 +586,178 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleIncomingIntent(intent)
+    override fun onResume() {
+        super.onResume()
+        refreshStorageState()
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
-        val uri = intent?.data ?: return
-        playUri(uri.toString())
+    private fun refreshStorageState() {
+        hasStorageAccess = UsbBrowserClient.hasAllFilesAccess()
+        usbVolumes = UsbBrowserClient.listVolumes(this)
     }
 
-    private fun playUri(uri: String) {
-        pendingUri = uri
-        isPlayingVideo = true
-        KinevoMpvEngine.loadFile(uri)
+    private fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            }.onFailure {
+                runCatching { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            }
+        }
+    }
+
+    private fun computeParentPath(source: ActiveSource, path: String): String? {
+        return when (source.protocol) {
+            SourceProtocol.USB -> {
+                if (path == source.rootPath || path == "/") null
+                else File(path).parentFile?.absolutePath ?: source.rootPath
+            }
+            SourceProtocol.SMB -> {
+                val clean = path.trim('\\', '/')
+                if (clean.isEmpty()) null
+                else clean.substringBeforeLast('\\', "")
+            }
+            SourceProtocol.NFS -> {
+                val clean = path.trimEnd('/')
+                if (clean.isEmpty() || clean == "/") null
+                else clean.substringBeforeLast('/', "/")
+            }
+        }
+    }
+
+    private fun startPlayback(
+        title: String,
+        sourceLabel: String,
+        progressKey: String,
+        uri: String,
+        subUris: List<String>,
+        startAt: Double
+    ) {
+        playingTitle = title
+        playingSourceLabel = sourceLabel
+        playingProgressKey = progressKey
+        playingUri = uri
+        pendingSubs = subUris
+        pendingStartSec = startAt
+        playerTime = startAt
+        playerDuration = 0.0
+        playerPaused = false
+        playerPanel = PlayerPanel.NONE
+        touchOsd()
+        currentScreen = TvScreen.PLAYER
+
+        if (surfaceReady) {
+            loadCurrentIntoMpv()
+        }
+    }
+
+    private fun loadCurrentIntoMpv() {
+        val uri = playingUri ?: return
+        KinevoMpvEngine.loadFile(uri, pendingStartSec)
+        pendingSubs.forEachIndexed { idx, subUri ->
+            KinevoMpvEngine.addSubtitle(subUri, select = idx == 0)
+        }
+        pendingSubs = emptyList()
+    }
+
+    private fun exitPlayer() {
+        if (playingProgressKey.isNotBlank()) {
+            store.saveProgress(playingProgressKey, KinevoMpvEngine.getTimePos(), KinevoMpvEngine.getDuration())
+        }
+        KinevoMpvEngine.stopPlayback()
+        LocalRangeProxy.clearAll()
+        playerPanel = PlayerPanel.NONE
+        playingUri = null
+        currentScreen = if (activeSource != null) TvScreen.BROWSER else TvScreen.HOME
+    }
+
+    private fun touchOsd() {
+        osdVisible = true
+        osdTouchAt = System.currentTimeMillis()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         KinevoMpvEngine.attachSurface(holder.surface)
-        pendingUri?.let { KinevoMpvEngine.loadFile(it) }
+        surfaceReady = true
+        if (currentScreen == TvScreen.PLAYER && playingUri != null) {
+            loadCurrentIntoMpv()
+        }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        surfaceReady = false
         KinevoMpvEngine.detachSurface()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (!isPlayingVideo) return super.onKeyDown(keyCode, event)
-        return when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                KinevoMpvEngine.seekBy(-10)
-                true
+        if (currentScreen == TvScreen.PLAYER) {
+            touchOsd()
+            return when (keyCode) {
+                KeyEvent.KEYCODE_BACK -> {
+                    if (playerPanel != PlayerPanel.NONE) {
+                        playerPanel = PlayerPanel.NONE
+                    } else {
+                        exitPlayer()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    KinevoMpvEngine.seekBy(-10)
+                    true
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    KinevoMpvEngine.seekBy(10)
+                    true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    KinevoMpvEngine.togglePause()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (!osdVisible) {
+                        KinevoMpvEngine.seekBy(-10)
+                        true
+                    } else super.onKeyDown(keyCode, event)
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (!osdVisible) {
+                        KinevoMpvEngine.seekBy(10)
+                        true
+                    } else super.onKeyDown(keyCode, event)
+                }
+                else -> super.onKeyDown(keyCode, event)
             }
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                KinevoMpvEngine.seekBy(10)
-                true
-            }
-            KeyEvent.KEYCODE_DPAD_CENTER,
-            KeyEvent.KEYCODE_ENTER,
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                KinevoMpvEngine.togglePause()
-                true
-            }
-            KeyEvent.KEYCODE_BACK -> {
-                isPlayingVideo = false
-                true
-            }
-            else -> super.onKeyDown(keyCode, event)
         }
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            when (currentScreen) {
+                TvScreen.BROWSER -> {
+                    if (resumeCandidate != null) {
+                        resumeCandidate = null
+                        return true
+                    }
+                    navigateUpAction?.invoke() ?: run { currentScreen = TvScreen.HOME }
+                    return true
+                }
+                TvScreen.SCANNER, TvScreen.ADD_SERVER -> {
+                    currentScreen = TvScreen.HOME
+                    return true
+                }
+                else -> Unit
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onDestroy() {
+        if (playingProgressKey.isNotBlank()) {
+            store.saveProgress(playingProgressKey, KinevoMpvEngine.getTimePos(), KinevoMpvEngine.getDuration())
+        }
+        LocalRangeProxy.clearAll()
         KinevoMpvEngine.release()
         super.onDestroy()
     }

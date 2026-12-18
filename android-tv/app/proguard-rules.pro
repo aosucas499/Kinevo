@@ -1,4 +1,10 @@
 -keep class dev.jdtech.mpv.** { *; }
+-keep class com.emc.ecs.nfsclient.** { *; }
+-keep class com.hierynomus.** { *; }
 -dontwarn dev.jdtech.mpv.**
+-dontwarn com.emc.ecs.nfsclient.**
+-dontwarn com.hierynomus.**
 -dontwarn javax.naming.**
 -dontwarn org.bouncycastle.**
+-dontwarn org.slf4j.**
+-dontwarn java.lang.management.**
