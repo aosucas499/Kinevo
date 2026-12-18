@@ -1,0 +1,138 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-oled: #050507;
+  --color-stage: #000000;
+  --color-surface: #0e1014;
+  --color-surface-elevated: #15181e;
+  --color-border-subtle: rgba(255, 255, 255, 0.08);
+  --color-amber-cinema: #f59e0b;
+  --color-amber-glow: #fbbf24;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #050507;
+  --surface: #0e1014;
+  --surface-elevated: #15181e;
+  --accent: #f59e0b;
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: #f4f4f5;
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Foco de 10 pies para navegación con mando Android TV / teclado */
+.tv-focusable:focus-visible {
+  outline: 2px solid #f59e0b;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.16);
+}
+
+/* Barra deslizante minimalista ámbar */
+input[type="range"].kinevo-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: rgba(255, 255, 255, 0.14);
+  height: 4px;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+
+input[type="range"].kinevo-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 2px solid #050507;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].kinevo-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+}
+
+input[type="range"].kinevo-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 2px solid #050507;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
+}
+
+/* Estilizado de subtítulos ASS y PGS sobre vídeo */
+.subtitle-ass-stroke {
+  text-shadow:
+    -1.5px -1.5px 0 rgba(0, 0, 0, 0.92),
+    1.5px -1.5px 0 rgba(0, 0, 0, 0.92),
+    -1.5px 1.5px 0 rgba(0, 0, 0, 0.92),
+    1.5px 1.5px 0 rgba(0, 0, 0, 0.92),
+    0 4px 12px rgba(0, 0, 0, 0.85);
+}
+
+.subtitle-pgs-bitmap {
+  font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  letter-spacing: 0.015em;
+  color: #e5e7eb;
+  filter: contrast(1.06) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.95));
+  text-shadow:
+    -1.8px 0 0 #09090b,
+    1.8px 0 0 #09090b,
+    0 -1.8px 0 #09090b,
+    0 1.8px 0 #09090b,
+    -1.3px -1.3px 0 #09090b,
+    1.3px -1.3px 0 #09090b,
+    -1.3px 1.3px 0 #09090b,
+    1.3px 1.3px 0 #09090b;
+}
+
+/* Barras de scroll oscuras y discretas */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #07080a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 158, 11, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

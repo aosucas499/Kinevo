@@ -1,0 +1,6 @@
+{
+  "name": "Kinevo",
+  "description": "Reproductor cinematográfico minimalista para Android TV optimizado para TCL C725, con soporte ASS/PGS/SRT, sintonizador SMB/NFS sin saturación y exportador de proyecto APK nativo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
