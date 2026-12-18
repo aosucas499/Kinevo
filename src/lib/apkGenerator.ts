@@ -226,6 +226,18 @@ android {
         }
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("KEYSTORE_PATH")
+        if (!ksPath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -233,6 +245,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            val ksPath = System.getenv("KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -446,73 +462,305 @@ class MainActivity : ComponentActivity() {
     },
     {
       path: '.github/workflows/build-apk.yml',
-      label: 'build-apk.yml (GitHub Actions)',
+      label: 'build-apk.yml (Releases APK)',
       language: 'yaml',
-      summary: 'Compila automáticamente el archivo .apk en la nube al subir el proyecto a GitHub.',
-      content: `name: Compilar Kinevo Android TV APK
+      summary: 'Compila automáticamente la APK Android TV y la publica en GitHub Releases con suma SHA-256 y notas en español.',
+      content: `name: Generar APK Android TV y publicar Release
 
 on:
-  workflow_dispatch:
   push:
     branches: [ main ]
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Etiqueta del Release (ej. v1.0.0). Déjalo vacío para usar "latest".'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kinevo-android-tv-release-\${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build-apk:
+  build-and-release:
     runs-on: ubuntu-latest
+    env:
+      JAVA_VERSION: '17'
+      GRADLE_VERSION: '8.9'
+      ANDROID_COMPILE_SDK: '34'
+      ANDROID_BUILD_TOOLS: '34.0.0'
+
     steps:
-      - name: Descargar repositorio
+      - name: Descargar código del repositorio
         uses: actions/checkout@v4
+
+      - name: Determinar versión y tipo de Release
+        id: meta
+        run: |
+          if [[ "\${{ github.event_name }}" == "workflow_dispatch" && -n "\${{ inputs.version_tag }}" ]]; then
+            TAG="\${{ inputs.version_tag }}"
+            PRERELEASE="false"
+            RELEASE_NAME="Kinevo Android TV \${TAG}"
+          elif [[ "\${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="\${GITHUB_REF_NAME}"
+            PRERELEASE="false"
+            RELEASE_NAME="Kinevo Android TV \${TAG}"
+          else
+            TAG="latest"
+            PRERELEASE="true"
+            SHORT_SHA="\$(echo "\${GITHUB_SHA}" | cut -c1-7)"
+            RELEASE_NAME="Kinevo Android TV (compilación \${SHORT_SHA})"
+          fi
+          echo "tag=\${TAG}" >> "\$GITHUB_OUTPUT"
+          echo "prerelease=\${PRERELEASE}" >> "\$GITHUB_OUTPUT"
+          echo "release_name=\${RELEASE_NAME}" >> "\$GITHUB_OUTPUT"
+
+      - name: Verificar librería libmpv (.aar) en app/libs
+        run: |
+          if ! ls app/libs/*.aar >/dev/null 2>&1; then
+            echo "::error::Falta el archivo libmpv (.aar) en app/libs/. Añade una compilación de mpv-android con soporte armeabi-v7a y arm64-v8a antes de generar la APK."
+            exit 1
+          fi
+          ls -lh app/libs/
 
       - name: Configurar JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: \${{ env.JAVA_VERSION }}
+
+      - name: Configurar Android SDK 34
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar plataforma Android y Build Tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-\${{ env.ANDROID_COMPILE_SDK }}" "build-tools;\${{ env.ANDROID_BUILD_TOOLS }}"
 
       - name: Configurar Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: \${{ env.GRADLE_VERSION }}
 
-      - name: Compilar APK debug para TCL C725
-        run: gradle assembleDebug --stacktrace
+      - name: Preparar firma Release (si hay secretos configurados)
+        id: signing
+        env:
+          KEYSTORE_BASE64: \${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: \${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: \${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: \${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -n "\${KEYSTORE_BASE64}" && -n "\${KEYSTORE_PASSWORD}" && -n "\${KEY_ALIAS}" && -n "\${KEY_PASSWORD}" ]]; then
+            echo "\${KEYSTORE_BASE64}" | base64 --decode > "\${RUNNER_TEMP}/kinevo-release.jks"
+            echo "KEYSTORE_PATH=\${RUNNER_TEMP}/kinevo-release.jks" >> "\$GITHUB_ENV"
+            echo "signed=true" >> "\$GITHUB_OUTPUT"
+            echo "Modo: Release firmado"
+          else
+            echo "signed=false" >> "\$GITHUB_OUTPUT"
+            echo "Modo: Debug instalable (sin secretos de firma configurados)"
+          fi
 
-      - name: Publicar APK descargable
+      - name: Compilar APK para Android TV
+        run: |
+          if [[ "\${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            gradle assembleRelease --no-daemon --stacktrace
+            APK_SRC="\$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+            VARIANT="release"
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+            APK_SRC="\$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+            VARIANT="debug"
+          fi
+          mkdir -p dist
+          OUT_NAME="Kinevo-\${{ steps.meta.outputs.tag }}-android-tv-\${VARIANT}.apk"
+          cp "\${APK_SRC}" "dist/\${OUT_NAME}"
+          (cd dist && sha256sum "\${OUT_NAME}" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Limpiar keystore temporal
+        if: always()
+        run: rm -f "\${RUNNER_TEMP}/kinevo-release.jks"
+
+      - name: Guardar artefacto en Actions
         uses: actions/upload-artifact@v4
         with:
-          name: kinevo-tcl-c725-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: kinevo-android-tv-\${{ steps.meta.outputs.tag }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Publicar APK en GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: \${{ steps.meta.outputs.tag }}
+          name: \${{ steps.meta.outputs.release_name }}
+          prerelease: \${{ steps.meta.outputs.prerelease }}
+          make_latest: \${{ steps.meta.outputs.prerelease == 'false' && 'true' || 'false' }}
+          generate_release_notes: false
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          body: |
+            ## Kinevo para Android TV (TCL C725)
+
+            Reproductor cinematográfico minimalista con motor \`libmpv\` / \`libass\`, aceleración por hardware y caché anti-saturación para **SMB / NFS / USB**.
+
+            ### Perfil incluido en esta compilación
+            - **Aceleración HW:** \`${settings.hwDecMode}\`
+            - **Caché RAM:** \`${settings.demuxerMaxMb} MiB\` adelante / \`${settings.demuxerBackMb} MiB\` de rebobinado
+            - **Enlace de referencia:** ${settings.networkLink === 'ethernet100' ? 'Ethernet 100 Mbps' : 'Wi-Fi 5 GHz (802.11ac)'}
+            - **Salida de audio:** \`${settings.audioOutput}\`
+
+            ### Instalación rápida en tu TV
+            1. Descarga el archivo \`.apk\` adjunto en este Release.
+            2. Pásalo al televisor por **USB** o mediante **Send Files to TV** / \`adb install -r\`.
+            3. Verifica opcionalmente el archivo con \`SHA256SUMS.txt\`.
 `,
     },
     {
-      path: 'README_TCL_C725.md',
-      label: 'README_TCL_C725.md',
+      path: 'README.md',
+      label: 'README.md (para usuarios)',
       language: 'markdown',
-      summary: 'Guía paso a paso para compilar el APK, integrar el AAR de libmpv e instalarlo en tu TCL C725.',
-      content: `# Kinevo — Guía de compilación nativa para TCL C725
+      summary: 'Portada clara en español para usuarios finales: descarga desde Releases, instalación en TCL C725, red SMB/NFS, subtítulos ASS/PGS y mando.',
+      content: `# Kinevo — Reproductor para Android TV
 
-## 1. Preparar el motor universal (libmpv + libass)
-Este proyecto usa \`libmpv\` como motor universal porque decodifica prácticamente cualquier archivo (MKV, MP4, AVI, TS, M2TS, MOV) y renderiza subtítulos **ASS/SSA** y **PGS** de Blu-ray de forma nativa.
+**Kinevo** es un reproductor de vídeo minimalista en negro OLED y acento ámbar pensado especialmente para **Android TV** y calibrado para el televisor **TCL C725**.
 
-1. Descarga o compila el archivo \`libmpv.aar\` (desde \`mpv-android\` o \`libmpv-android-video-build\`) con soporte \`armeabi-v7a\` y \`arm64-v8a\`.
-2. Colócalo dentro de la carpeta \`app/libs/\`.
+Su objetivo es sencillo: **abrir cualquier archivo, mostrar subtítulos avanzados sin perder formato y reproducir por red local (SMB o NFS) o USB sin cortes ni saturar la memoria del televisor.**
 
-## 2. Compilar el APK sin instalar Android Studio (GitHub Actions)
-1. Sube esta carpeta descomprimida a un repositorio privado o público en GitHub.
-2. Abre la pestaña **Actions** y ejecuta **Compilar Kinevo Android TV APK**.
-3. Descarga el artefacto \`kinevo-tcl-c725-apk\` y obtendrás tu archivo \`.apk\`.
+---
 
-## 3. Instalar en tu TCL C725
-- Activa **Opciones de desarrollador** (Ajustes → Sistema → Acerca de → pulsa 7 veces en Compilación) y permite fuentes desconocidas.
-- Instala el APK desde un USB (con un explorador como FX o Solid Explorer) o por red con:
-  \`\`\`bash
-  adb connect <IP_DE_TU_TCL_C725>:5555
-  adb install -r kinevo-debug.apk
-  \`\`\`
+## Qué ofrece Kinevo
 
-## 4. Claves para evitar saturación en TCL C725
-- **RAM total:** 2 GB DDR3. Mantén \`demuxer-max-bytes + demuxer-max-back-bytes\` por debajo de **160 MiB**.
-- **Red física:** el puerto Ethernet del C725 es **100 Mbps**. Para remuxes 4K (> 75 Mbps), usa **Wi-Fi 5 GHz (802.11ac)** cerca del router.
-- **Protocolo:** prioriza **NFSv3** sobre SMBv1/SMBv2 para bajar carga de CPU en el Realtek RTD2851.
-- **Decodificación HW:** empieza siempre en \`mediacodec-copy\`; cambia a \`mediacodec\` solo si reproduces contenido 4K muy exigente sin filtros.
+- **Compatibilidad universal:** reproduce MKV, MP4, AVI, MOV, TS, M2TS y códecs actuales y clásicos mediante **libmpv + FFmpeg** con aceleración por hardware.
+- **Subtítulos avanzados automáticos:** soporte nativo para **ASS / SSA** (con estilos, fuentes incrustadas, colores y posicionamiento), **PGS** (Blu-ray en mapa de bits), **SRT** y **VTT**.
+- **Red sin tirones:** optimizado para **NFSv3** y **SMBv3** con caché dividida adelante y atrás para que puedas **rebobinar y avanzar** al instante sin recargar el servidor.
+- **Audio flexible:** cambio rápido de pista de audio, sincronización manual (\`±50 ms\`) y salida **HDMI eARC** (Dolby Digital, E-AC-3, DTS-HD según tu equipo).
+- **USB directo:** accede a tus películas desde pendrives o discos externos formateados en exFAT/NTFS mediante el selector nativo de Android TV.
+- **Pensado para el mando:** interfaz limpia para ver desde el sofá, sin menús sobrecargados ni anuncios.
+
+---
+
+## Descargar la APK
+
+1. Entra en la pestaña **Releases** de este repositorio.
+2. Descarga el último archivo \`Kinevo-*-android-tv-*.apk\`.
+   - Para pruebas diarias, elige la versión marcada como **Latest**.
+   - Si quieres comprobar la integridad del archivo, compara su firma con \`SHA256SUMS.txt\`.
+
+---
+
+## Cómo instalar Kinevo en tu TCL C725 (o cualquier Android TV)
+
+### Paso 1. Permitir aplicaciones externas
+1. En tu TV, abre **Ajustes → Sistema → Acerca de**.
+2. Baja hasta **Compilación de SO de Android TV** y pulsa **OK 7 veces** para activar las Opciones de desarrollador.
+3. Ve a **Ajustes → Aplicaciones → Seguridad y restricciones → Fuentes desconocidas** y habilita el permiso para el explorador de archivos que vayas a usar (por ejemplo *Send Files to TV*, *Solid Explorer* o *FX File Explorer*).
+
+### Paso 2. Instalar la APK (elige tu método)
+
+**Opción A — Desde un USB**
+1. Copia el archivo \`.apk\` a un pendrive.
+2. Conéctalo al puerto USB del TCL C725.
+3. Ábrelo desde tu explorador de archivos y pulsa **Instalar**.
+
+**Opción B — Desde el móvil o PC (sin cables)**
+1. Instala *Send Files to TV* en tu móvil/PC y en la tele.
+2. Envía la APK al televisor y pulsa sobre ella para instalar.
+
+**Opción C — Por ADB (usuarios avanzados)**
+\`\`\`bash
+adb connect <IP_DE_TU_TV>:5555
+adb install -r Kinevo-v1.0.0-android-tv-debug.apk
+\`\`\`
+
+---
+
+## Configuración recomendada para TCL C725
+
+El TCL C725 tiene **2 GB de memoria RAM DDR3** y un puerto **Ethernet de 100 Mbps**. Seguir estas tres reglas evita el 95 % de los cortes y cierres inesperados:
+
+| Situación | Recomendación |
+| :--- | :--- |
+| **Películas 4K Remux (alto bitrate)** | Usa **Wi-Fi 5 GHz (802.11ac)** cerca del router. El cable Ethernet del C725 está limitado a 100 Mbps reales (~92 Mbps útiles). |
+| **Conexión a NAS o PC** | Elige **NFSv3** siempre que puedas; consume menos procesador que Samba. Si usas Samba, activa **SMBv3** (evita SMBv1). |
+| **Caché de memoria** | Mantén la suma de caché adelantada + retroceso por debajo de **160 MiB** (configuración por defecto en esta compilación: **${settings.demuxerMaxMb} MiB** adelante / **${settings.demuxerBackMb} MiB** atrás). |
+| **Aceleración por hardware** | Empieza con \`mediacodec-copy\` (valor incluido). Es el modo más estable con subtítulos ASS y vídeos 4K de 10 bits. |
+
+---
+
+## Controles del mando a distancia
+
+| Botón | Acción durante la reproducción |
+| :--- | :--- |
+| **OK / Play-Pausa** | Pausar o reanudar |
+| **Izquierda / Rebobinar** | Retroceder 10 segundos usando la caché local |
+| **Derecha / Avance rápido** | Avanzar 10 segundos |
+| **Atrás** | Cerrar panel abierto o volver al listado |
+
+---
+
+## Preguntas frecuentes
+
+**¿Por qué un vídeo 4K pesado se entrecorta por cable Ethernet?**
+Porque el puerto RJ45 integrado del TCL C725 es Fast Ethernet (100 Mbps). Prueba a conectar la tele a tu red **Wi-Fi 5 GHz** y el corte desaparecerá en la mayoría de los remuxes.
+
+**¿Los subtítulos ASS pierden sus colores o posición?**
+No. Kinevo utiliza \`libass\` con fuentes incrustadas activas para respetar el diseño original.
+
+**¿La app guarda contraseñas o envía datos fuera de mi red?**
+No. Todo funciona dentro de tu red local (USB, SMB o NFS) y la configuración exportada no almacena contraseñas en texto plano.
+
+---
+
+## Cómo generar una nueva versión automática en Releases (para mantenedores)
+
+Este repositorio incluye un flujo automático de GitHub Actions en \`.github/workflows/build-apk.yml\`:
+
+1. Asegúrate de tener tu librería \`libmpv.aar\` (\`armeabi-v7a\` y \`arm64-v8a\`) en la carpeta \`app/libs/\`.
+2. Para publicar una **versión oficial**, crea y sube una etiqueta:
+   \`\`\`bash
+   git tag v1.0.0
+   git push origin v1.0.0
+   \`\`\`
+   También puedes lanzarla manualmente desde **Actions → Generar APK Android TV y publicar Release → Run workflow**.
+3. En pocos minutos aparecerá la APK lista para descargar en **Releases** junto a su archivo \`SHA256SUMS.txt\`.
+
+*(Opcional) Para firmar la APK en modo Release*, añade estos 4 secretos en **Settings → Secrets and variables → Actions**:
+\`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\` y \`KEY_PASSWORD\`. Si no los configuras, se publicará automáticamente una versión debug instalable.
+`,
+    },
+    {
+      path: 'GUIA_COMPILACION.md',
+      label: 'GUIA_COMPILACION.md (técnica)',
+      language: 'markdown',
+      summary: 'Resumen técnico rápido para compilar localmente, integrar libmpv.aar y depurar en TCL C725.',
+      content: `# Kinevo — Notas técnicas de compilación
+
+## Requisitos locales (opcional si no usas GitHub Actions)
+- JDK 17 (Temurin recomendado)
+- Android SDK 34 y Build Tools 34.0.0
+- Gradle 8.9
+- Archivo \`libmpv.aar\` en \`app/libs/\` con ABIs \`armeabi-v7a\` y \`arm64-v8a\`
+
+## Compilación por consola
+\`\`\`bash
+gradle assembleDebug --stacktrace
+\`\`\`
+El archivo generado aparecerá en \`app/build/outputs/apk/debug/\`.
+
+## Ajustes clave aplicados para TCL C725 (Realtek RTD2851)
+- **Decodificación HW:** \`${settings.hwDecMode}\`
+- **Caché adelante:** \`${settings.demuxerMaxMb}MiB\`
+- **Caché atrás (rebobinado):** \`${settings.demuxerBackMb}MiB\`
+- **Prelectura:** \`${settings.readaheadSeconds}s\`
+- **Salida de audio:** \`${settings.audioOutput}\`
+- **\`largeHeap\`:** desactivado (\`false\`) para convivir limpiamente con los 2 GB DDR3 del sistema.
 `,
     },
   ];

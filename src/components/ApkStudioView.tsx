@@ -84,7 +84,7 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
       <div className="mt-6 flex items-start gap-3 rounded-lg border border-white/[0.1] bg-[#0E1014] px-5 py-4 text-sm text-zinc-300">
         <Info className="mt-0.5 h-5 w-5 shrink-0 text-[#F59E0B]" aria-hidden="true" />
         <p className="leading-relaxed">
-          Esta plataforma web no dispone del SDK de Android ni Gradle para generar el binario <span className="font-mono text-white">.apk</span> directamente. Al descargar el archivo <span className="font-mono text-white">kinevo-android-tv-tcl-c725.zip</span> obtienes el proyecto nativo completo con el flujo <span className="font-mono text-white">.github/workflows/build-apk.yml</span> listo para compilar el APK en GitHub Actions sin instalar Android Studio.
+          Esta plataforma web no dispone del SDK de Android ni Gradle para generar el binario <span className="font-mono text-white">.apk</span> directamente. Al descargar <span className="font-mono text-white">kinevo-android-tv-tcl-c725.zip</span> obtienes el <span className="font-mono text-white">README.md</span> para usuarios y el flujo <span className="font-mono text-white">.github/workflows/build-apk.yml</span> que compila y publica la APK automáticamente en <strong>GitHub Releases</strong> (con <span className="font-mono text-white">SHA256SUMS.txt</span>).
         </p>
       </div>
 
@@ -97,19 +97,33 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
             Descarga una compilación de <span className="font-mono text-zinc-200">mpv-android</span> con ABIs <span className="font-mono text-zinc-200">armeabi-v7a</span> y <span className="font-mono text-zinc-200">arm64-v8a</span> y colócala en <span className="font-mono text-zinc-200">app/libs/</span> para habilitar FFmpeg y libass (ASS/PGS).
           </p>
         </div>
-        <div className="rounded-lg border border-white/[0.08] bg-[#0B0C10] p-5">
+        <div className="flex flex-col rounded-lg border border-white/[0.08] bg-[#0B0C10] p-5">
           <p className="font-mono text-xs text-[#F59E0B]">02</p>
-          <h2 className="mt-1 font-display text-base font-semibold text-white">Compila con GitHub Actions</h2>
+          <h2 className="mt-1 font-display text-base font-semibold text-white">Publica la APK en Releases</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Sube el proyecto descomprimido a un repositorio de GitHub y ejecuta la acción <strong className="font-medium text-zinc-200">Compilar Kinevo Android TV APK</strong> para descargar el artefacto instalable.
+            Sube una etiqueta <span className="font-mono text-zinc-200">v1.0.0</span> o lanza el workflow manual en GitHub Actions; firma automáticamente si añades los secretos de keystore.
           </p>
+          <button
+            type="button"
+            onClick={() => setActivePath('.github/workflows/build-apk.yml')}
+            className="tv-focusable mt-auto pt-3 text-left text-xs font-medium text-[#F59E0B] hover:text-[#FBBF24]"
+          >
+            Ver build-apk.yml →
+          </button>
         </div>
-        <div className="rounded-lg border border-white/[0.08] bg-[#0B0C10] p-5">
+        <div className="flex flex-col rounded-lg border border-white/[0.08] bg-[#0B0C10] p-5">
           <p className="font-mono text-xs text-[#F59E0B]">03</p>
-          <h2 className="mt-1 font-display text-base font-semibold text-white">Instala en tu TCL C725</h2>
+          <h2 className="mt-1 font-display text-base font-semibold text-white">Guía lista para usuarios</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Copia el APK por USB o envíalo con <span className="font-mono text-zinc-200">adb connect IP:5555</span> y <span className="font-mono text-zinc-200">adb install -r kinevo-debug.apk</span>.
+            Incluye un <span className="font-mono text-zinc-200">README.md</span> claro con descarga desde Releases, instalación por USB/Send Files to TV/ADB y ajustes TCL C725.
           </p>
+          <button
+            type="button"
+            onClick={() => setActivePath('README.md')}
+            className="tv-focusable mt-auto pt-3 text-left text-xs font-medium text-[#F59E0B] hover:text-[#FBBF24]"
+          >
+            Ver README.md →
+          </button>
         </div>
       </div>
 
