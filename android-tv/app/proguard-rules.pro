@@ -1,0 +1,4 @@
+-keep class dev.jdtech.mpv.** { *; }
+-dontwarn dev.jdtech.mpv.**
+-dontwarn javax.naming.**
+-dontwarn org.bouncycastle.**

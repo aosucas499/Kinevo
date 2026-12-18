@@ -1,0 +1,151 @@
+name: Generar APK Android TV y publicar Release
+
+on:
+  push:
+    branches: [ main ]
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Etiqueta del Release (ej. v1.0.0). Déjalo vacío para usar "latest".'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kinevo-android-tv-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-tv
+    env:
+      JAVA_VERSION: '17'
+      GRADLE_VERSION: '8.9'
+      ANDROID_COMPILE_SDK: '34'
+      ANDROID_BUILD_TOOLS: '34.0.0'
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Determinar etiqueta y tipo de Release
+        id: meta
+        working-directory: .
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version_tag }}" ]]; then
+            TAG="${{ inputs.version_tag }}"
+            PRERELEASE="false"
+            RELEASE_NAME="Kinevo Android TV ${TAG}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            PRERELEASE="false"
+            RELEASE_NAME="Kinevo Android TV ${TAG}"
+          else
+            TAG="latest"
+            PRERELEASE="true"
+            SHORT_SHA="$(echo "${GITHUB_SHA}" | cut -c1-7)"
+            RELEASE_NAME="Kinevo Android TV (build ${SHORT_SHA})"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Configurar JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Configurar Android SDK 34
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar plataforma Android y Build Tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-${{ env.ANDROID_COMPILE_SDK }}" "build-tools;${{ env.ANDROID_BUILD_TOOLS }}"
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Preparar firma Release (opcional vía Secrets)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -n "${KEYSTORE_BASE64}" && -n "${KEYSTORE_PASSWORD}" && -n "${KEY_ALIAS}" && -n "${KEY_PASSWORD}" ]]; then
+            echo "${KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/kinevo-release.jks"
+            echo "KEYSTORE_PATH=${RUNNER_TEMP}/kinevo-release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Modo: APK Release firmada"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Modo: APK Debug instalable (sin secretos de firma)"
+          fi
+
+      - name: Compilar APK Android TV (libmpv desde Maven Central)
+        run: |
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            gradle assembleRelease --no-daemon --stacktrace
+            APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+            VARIANT="release"
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+            APK_SRC="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+            VARIANT="debug"
+          fi
+          mkdir -p ../dist-apk
+          OUT_NAME="Kinevo-${{ steps.meta.outputs.tag }}-android-tv-${VARIANT}.apk"
+          cp "${APK_SRC}" "../dist-apk/${OUT_NAME}"
+          (cd ../dist-apk && sha256sum "${OUT_NAME}" > SHA256SUMS.txt)
+          ls -lh ../dist-apk/
+
+      - name: Limpiar keystore temporal
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/kinevo-release.jks"
+
+      - name: Guardar artefacto en Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: kinevo-android-tv-${{ steps.meta.outputs.tag }}
+          path: dist-apk/*
+          retention-days: 30
+
+      - name: Publicar APK en GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.release_name }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          make_latest: ${{ steps.meta.outputs.prerelease == 'false' && 'true' || 'false' }}
+          generate_release_notes: false
+          files: |
+            dist-apk/*.apk
+            dist-apk/SHA256SUMS.txt
+          body: |
+            ## Kinevo para Android TV (TCL C725)
+
+            Compilación automática con motor `dev.jdtech.mpv:libmpv:1.1.0` (FFmpeg + `libass` para ASS/SSA/PGS) y caché calibrada para **2 GB DDR3 RAM**.
+
+            ### Perfil incluido
+            - **Aceleración HW:** `mediacodec-copy`
+            - **Caché RAM:** `108 MiB` adelante / `44 MiB` de rebobinado
+            - **Audio:** `HDMI eARC passthrough` (AC-3 / E-AC-3 / DTS-HD)
+            - **ABIs:** `armeabi-v7a` y `arm64-v8a`
+
+            ### Instalación rápida
+            1. Descarga el archivo `.apk` adjunto.
+            2. Instálalo en tu Android TV vía **USB**, **Send Files to TV** o `adb install -r`.
+            3. Verifica opcionalmente la integridad con `SHA256SUMS.txt`.
