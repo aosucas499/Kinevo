@@ -25,7 +25,7 @@ object NfsBrowserClient {
     fun listDirectory(server: NetworkServer, relativePath: String): List<BrowserEntry> {
         val nfs = connect(server)
         val dir = Nfs3File(nfs, normalizePath(relativePath))
-        val children = dir.listFiles() ?: emptyArray()
+        val children = dir.listFiles().orEmpty()
         return children.mapNotNull { file ->
             val name = file.name
             if (name == "." || name == "..") return@mapNotNull null

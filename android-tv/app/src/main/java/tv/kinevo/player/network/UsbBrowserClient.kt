@@ -13,7 +13,7 @@ data class UsbVolume(
 )
 
 /**
- * Detección y lectura directa de discos USB / almacenamiento local en Android TV 11 (/storage/*)
+ * Detección y lectura directa de discos USB / almacenamiento local en Android TV 11 (/storage/)
  * sin abrir el selector externo de Google ni copiar archivos.
  */
 object UsbBrowserClient {
