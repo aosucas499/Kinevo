@@ -1,5 +1,6 @@
 package tv.kinevo.player.ui
 
+import android.view.KeyEvent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,33 +11,45 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import tv.kinevo.player.network.BrowserEntry
 import tv.kinevo.player.network.DiscoveredHost
 import tv.kinevo.player.network.MediaFormats
@@ -629,19 +642,30 @@ fun BrowserScreen(
 
         if (resumeCandidate != null) {
             val (entry, progress) = resumeCandidate
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xBB000000)),
-                contentAlignment = Alignment.Center
+            val resumeFocus = remember { FocusRequester() }
+            LaunchedEffect(entry.path) {
+                delay(60L)
+                runCatching { resumeFocus.requestFocus() }
+            }
+            Dialog(
+                onDismissRequest = onDismissResume,
+                properties = DialogProperties(usePlatformDefaultWidth = false)
             ) {
                 Surface(
+                    modifier = Modifier.padding(horizontal = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                     color = SurfaceDark,
                     border = BorderStroke(1.dp, AmberCinema)
                 ) {
                     Column(modifier = Modifier.padding(28.dp)) {
-                        Text(entry.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                        Text(
+                            entry.name,
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "Guardado en ${MediaFormats.formatTime(progress.positionSec)} de ${MediaFormats.formatTime(progress.durationSec)}.",
@@ -650,10 +674,193 @@ fun BrowserScreen(
                         )
                         Spacer(Modifier.height(20.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TvActionButton(text = "Reanudar ${MediaFormats.formatTime(progress.positionSec)}", primary = true, onClick = { onConfirmResume(true) })
+                            TvActionButton(
+                                text = "Reanudar ${MediaFormats.formatTime(progress.positionSec)}",
+                                primary = true,
+                                modifier = Modifier.focusRequester(resumeFocus),
+                                onClick = { onConfirmResume(true) }
+                            )
                             TvActionButton(text = "Empezar de cero", onClick = { onConfirmResume(false) })
                             TvActionButton(text = "Cancelar", onClick = onDismissResume)
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun scrubStepSeconds(repeatCount: Int): Double = when {
+    repeatCount >= 9 -> 1200.0 // 20 min
+    repeatCount >= 5 -> 900.0  // 15 min
+    repeatCount >= 2 -> 600.0  // 10 min
+    else -> 300.0              // 5 min
+}
+
+/**
+ * Barra de tiempo enfocable para mando Android TV:
+ * Izquierda/Derecha saltan 5 min y aceleran progresivamente (5 -> 10 -> 15 -> 20 min)
+ * mientras se mantiene pulsada la flecha; el salto se aplica al soltar para no saturar la red.
+ */
+@Composable
+fun TvSeekBar(
+    positionSec: Double,
+    durationSec: Double,
+    focusRequester: FocusRequester,
+    onInteract: () -> Unit,
+    onScrubbingChange: (Boolean) -> Unit,
+    onCommitSeek: (Double) -> Unit,
+    onTogglePause: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var previewSec by remember { mutableDoubleStateOf(positionSec) }
+    var activeStepLabel by remember { mutableStateOf("") }
+
+    LaunchedEffect(positionSec, scrubbing) {
+        if (!scrubbing) {
+            previewSec = positionSec
+        }
+    }
+
+    val shownSec = if (scrubbing) previewSec else positionSec
+    val pct = if (durationSec > 0.0) (shownSec / durationSec).toFloat().coerceIn(0f, 1f) else 0f
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused) {
+                    onInteract()
+                } else if (scrubbing) {
+                    val target = previewSec
+                    scrubbing = false
+                    activeStepLabel = ""
+                    onScrubbingChange(false)
+                    onCommitSeek(target)
+                }
+            }
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                val code = native.keyCode
+                if (!focused || durationSec <= 0.0) return@onPreviewKeyEvent false
+
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (native.action == KeyEvent.ACTION_DOWN) {
+                            onInteract()
+                            val dir = if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1.0 else -1.0
+                            val step = scrubStepSeconds(native.repeatCount)
+                            val base = if (scrubbing) previewSec else positionSec
+                            val next = (base + dir * step).coerceIn(0.0, durationSec)
+                            if (!scrubbing) {
+                                scrubbing = true
+                                onScrubbingChange(true)
+                            }
+                            previewSec = next
+                            val mins = (step / 60.0).toInt()
+                            activeStepLabel = if (dir > 0) "+$mins min" else "-$mins min"
+                            true
+                        } else if (native.action == KeyEvent.ACTION_UP) {
+                            if (scrubbing) {
+                                val target = previewSec
+                                scrubbing = false
+                                activeStepLabel = ""
+                                onScrubbingChange(false)
+                                onCommitSeek(target)
+                                onInteract()
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        if (native.action == KeyEvent.ACTION_UP) {
+                            onInteract()
+                            if (scrubbing) {
+                                val target = previewSec
+                                scrubbing = false
+                                activeStepLabel = ""
+                                onScrubbingChange(false)
+                                onCommitSeek(target)
+                            } else {
+                                onTogglePause()
+                            }
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
+            .padding(vertical = 8.dp)
+    ) {
+        if (focused || scrubbing) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (scrubbing) {
+                        "${MediaFormats.formatTime(positionSec)} -> ${MediaFormats.formatTime(previewSec)} ($activeStepLabel)"
+                    } else {
+                        "Barra rápida: Izq / Der ±5 min (mantén para acelerar)"
+                    },
+                    color = AmberCinema,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = if (scrubbing) "Suelta para saltar" else "Abajo: controles",
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        val trackHeight = if (focused) 10.dp else 5.dp
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (focused) 18.dp else 10.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(if (focused) Color(0x4DFFFFFF) else Color(0x33FFFFFF))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(pct)
+                        .fillMaxHeight()
+                        .background(AmberCinema)
+                )
+            }
+            if (focused) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (pct > 0f) {
+                        Spacer(Modifier.weight(pct.coerceAtLeast(0.001f)))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
+                    if (pct < 1f) {
+                        Spacer(Modifier.weight((1f - pct).coerceAtLeast(0.001f)))
                     }
                 }
             }

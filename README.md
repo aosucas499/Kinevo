@@ -6,26 +6,25 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 
 ---
 
-## Qué incluye esta versión (v1.2.0)
+## Qué incluye esta versión (v1.3.0)
 
-- **Explorador interno USB y red (blindado en CI):** no depende del selector de archivos externo ni copia vídeos a la memoria interna de la TV. El flujo de GitHub Actions aborta la compilación si detecta cualquier selector externo.
-- **Versión visible en pantalla:** en la esquina superior izquierda verás **`v1.2.0 · Explorador interno`** para confirmar al instante que tienes instalada la compilación correcta.
-- **Lectura USB directa (`/storage/*`):** detecta tus pendrives y discos externos conectados al TCL C725.
-- **Streaming real sin copia (`127.0.0.1` HTTP Range):** proxy local de bajo consumo (256 KB) con acceso aleatorio real por *offset* en **NFSv3**, reutilización de sesión en **SMBv2/v3** y soporte de tamaño desconocido.
-- **Selector de decodificación en vivo (`Vídeo`):** cambia al vuelo entre **HW Copy (`mediacodec-copy`)**, **HW Embed (`mediacodec_embed`)** y **Software (CPU)**.
-- **Audio PCM universal + toggle eARC:** suena en cualquier TV/barra por defecto y permite activar *passthrough* **HDMI eARC** (AC-3 / E-AC-3 / DTS-HD) desde el panel **Audio**.
+- **HW Embed (`mediacodec_embed`) predeterminado:** calibrado para reproducción directa en TCL C725, manteniendo **HW Copy** y **Software (CPU)** disponibles desde el botón **Vídeo**.
+- **Diálogo Reanudar con foco aislado:** al elegir un vídeo empezado, el mando selecciona directamente **Reanudar**, **Empezar de cero** o **Cancelar** sin mover la lista de atrás.
+- **Explorador interno USB y red (blindado en CI):** no depende del selector de archivos externo ni copia vídeos a la memoria interna de la TV.
+- **Versión visible en pantalla:** en la esquina superior izquierda verás **`v1.3.0 · Explorador interno`** para confirmar al instante que tienes instalada la compilación correcta.
+- **Streaming real sin copia (`127.0.0.1` HTTP Range):** proxy local de 256 KB con acceso aleatorio real por *offset* en **NFSv3**, reutilización de sesión en **SMBv2/v3** y soporte de tamaño desconocido.
+- **Audio PCM universal + toggle eARC:** suena en cualquier TV/barra por defecto y permite activar *passthrough* **HDMI eARC** desde el panel **Audio**.
 - **Subtítulos automáticos:** detecta archivos `.ass`, `.ssa`, `.srt` y `.vtt` con el mismo nombre y los carga una vez iniciado el vídeo.
-- **Memoria de navegación:** recuerda la última carpeta abierta y el minuto exacto donde dejaste cada vídeo para reanudarlo con un clic.
 
 ---
 
 ## Descargar la APK lista para instalar
 
 1. Entra en la pestaña **Releases** de este repositorio en GitHub.
-2. Descarga el archivo `Kinevo-v1.2.0-android-tv-*.apk` más reciente.
+2. Descarga el archivo `Kinevo-v1.3.0-android-tv-*.apk` más reciente.
 3. Si deseas comprobar su integridad, verifica su firma con `SHA256SUMS.txt`.
 
-> Si al pulsar en tu TV todavía aparece un selector de exploradores externos, estás ejecutando una versión antigua. Desinstálala e instala la nueva **v1.2.0** desde **Releases**.
+> Si al pulsar en tu TV todavía aparece un selector de exploradores externos, estás ejecutando una versión antigua. Desinstálala e instala la nueva **v1.3.0** desde **Releases**.
 
 > La APK se compila **automáticamente** en GitHub Actions (`.github/workflows/build-apk.yml`) a partir de `android-tv/`, descargando `libmpv 0.4.1`, `smbj` y `nfs-client` desde **Maven Central** sin pasos manuales.
 
@@ -59,7 +58,7 @@ Al abrir Kinevo en Android TV 11 verás el botón **Conceder permiso** si aún n
 | **Películas 4K Remux (alto bitrate)** | Usa **Wi-Fi 5 GHz (802.11ac)**. El puerto Ethernet del C725 está limitado a 100 Mbps (~92 Mbps reales). |
 | **Conexión a NAS o PC** | Prioriza **NFSv3** (menor consumo de CPU). Si usas Samba, activa **SMBv3**. |
 | **Caché de memoria (2 GB DDR3)** | Perfil incluido: **108 MiB** adelante / **44 MiB** atrás (sin superar 160 MiB). |
-| **Aceleración por hardware** | `mediacodec-copy` (predeterminado) para máxima estabilidad con ASS y 4K 10-bit. |
+| **Aceleración por hardware** | **`HW Embed (mediacodec_embed)`** predeterminado para TCL C725 (**HW Copy** y **Software** en el botón **Vídeo**). |
 
 ---
 
@@ -67,9 +66,11 @@ Al abrir Kinevo en Android TV 11 verás el botón **Conceder permiso** si aún n
 
 | Botón | Acción |
 | :--- | :--- |
-| **Flechas Izquierda / Derecha** | Retroceder / avanzar 10 s (con OSD oculto) o mover foco entre botones (con OSD visible) |
-| **Rebobinar / Avance rápido** | Retroceder / avanzar 10 s al instante |
-| **OK / Play-Pausa** | Mostrar controles o pausar/reanudar |
+| **Flechas Izquierda / Derecha (menú oculto)** | Retroceder / avanzar **10 s** mostrando una mini barra temporal |
+| **Flechas Arriba / Abajo / OK (menú oculto)** | Abrir el menú de reproducción enfocado en la **barra de tiempo** |
+| **Izquierda / Derecha (en la barra de tiempo)** | Saltar **±5 min** y acelerar (**5 → 10 → 15 → 20 min**) al mantener pulsado; se aplica al soltar |
+| **Abajo (en la barra de tiempo)** | Desplazarse a los botones de pausa, vídeo, audio y subtítulos |
+| **Rebobinar / Avance rápido** | Retroceder / avanzar **10 s** al instante |
 | **Atrás** | Cerrar panel, salir del vídeo (guardando el minuto) o subir de carpeta |
 
 ---
@@ -77,6 +78,6 @@ Al abrir Kinevo en Android TV 11 verás el botón **Conceder permiso** si aún n
 ## Generación automática en Releases
 
 `.github/workflows/build-apk.yml` se ejecuta automáticamente en cada:
-- **Push a `main`** → actualiza el Release **`v1.2.0`** con el número de versión leído de `android-tv/app/build.gradle.kts`.
-- **Etiqueta de versión** (`git tag v1.2.0 && git push origin v1.2.0`) → publica un Release oficial con esa etiqueta.
+- **Push a `main`** → actualiza el Release **`v1.3.0`** con el número de versión leído de `android-tv/app/build.gradle.kts`.
+- **Etiqueta de versión** (`git tag v1.3.0 && git push origin v1.3.0`) → publica un Release oficial con esa etiqueta.
 - **Ejecución manual** desde **Actions → Generar APK Android TV y publicar Release**.

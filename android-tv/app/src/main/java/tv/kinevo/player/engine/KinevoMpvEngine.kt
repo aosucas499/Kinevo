@@ -18,7 +18,7 @@ object KinevoMpvEngine {
 
     private var initialized = false
     private var surfaceAttached = false
-    private var currentHwdec = HWDEC_COPY
+    private var currentHwdec = HWDEC_EMBED
     private var earcPassthrough = false
 
     fun installConfigIfNeeded(context: Context): File {

@@ -108,7 +108,7 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
           <p className="font-mono text-xs text-[#F59E0B]">02</p>
           <h2 className="mt-1 font-display text-base font-semibold text-white">Publica la APK en Releases</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Cada push a <span className="font-mono text-zinc-200">main</span> o etiqueta <span className="font-mono text-zinc-200">v1.2.0</span> valida que no haya selectores externos y publica la APK con <span className="font-mono text-zinc-200">libmpv 0.4.1</span> y <span className="font-mono text-zinc-200">SHA256SUMS.txt</span>.
+            Cada push a <span className="font-mono text-zinc-200">main</span> o etiqueta <span className="font-mono text-zinc-200">v1.3.0</span> valida que no haya selectores externos y publica la APK con <span className="font-mono text-zinc-200">libmpv 0.4.1</span> y <span className="font-mono text-zinc-200">SHA256SUMS.txt</span>.
           </p>
           <button
             type="button"

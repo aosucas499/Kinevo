@@ -39,6 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -75,6 +76,7 @@ import tv.kinevo.player.ui.SurfaceDark
 import tv.kinevo.player.ui.TextMuted
 import tv.kinevo.player.ui.TvActionButton
 import tv.kinevo.player.ui.TvCardRow
+import tv.kinevo.player.ui.TvSeekBar
 import java.io.File
 
 private enum class TvScreen { HOME, SCANNER, ADD_SERVER, BROWSER, PLAYER }
@@ -93,7 +95,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var store: KinevoStore
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
-    private var appVersion by mutableStateOf("1.2.0")
+    private var appVersion by mutableStateOf("1.3.0")
     private var hasStorageAccess by mutableStateOf(true)
     private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
@@ -122,10 +124,14 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var playerPaused by mutableStateOf(false)
     private var playerDiag by mutableStateOf("")
     private var playerError by mutableStateOf<String?>(null)
-    private var hwdecMode by mutableStateOf(KinevoMpvEngine.HWDEC_COPY)
+    private var hwdecMode by mutableStateOf(KinevoMpvEngine.HWDEC_EMBED)
     private var earcPassthrough by mutableStateOf(false)
     private var osdVisible by mutableStateOf(true)
     private var osdTouchAt by mutableLongStateOf(0L)
+    private var isScrubbing by mutableStateOf(false)
+    private var quickBarVisible by mutableStateOf(false)
+    private var quickSeekLabel by mutableStateOf("")
+    private var quickBarToken by mutableLongStateOf(0L)
     private var playerPanel by mutableStateOf(PlayerPanel.NONE)
     private var audioTracks by mutableStateOf<List<TrackInfo>>(emptyList())
     private var subTracks by mutableStateOf<List<TrackInfo>>(emptyList())
@@ -143,8 +149,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         appVersion = runCatching {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.0"
-        }.getOrDefault("1.2.0")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.0"
+        }.getOrDefault("1.3.0")
 
         refreshStorageState()
         servers = store.loadServers()
@@ -266,12 +272,20 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     if (ticks % 5 == 0 && playingProgressKey.isNotBlank()) {
                         store.saveProgress(playingProgressKey, playerTime, playerDuration)
                     }
-                    if (osdVisible && !playerPaused && playerPanel == PlayerPanel.NONE &&
+                    if (osdVisible && !playerPaused && !isScrubbing && playerPanel == PlayerPanel.NONE &&
                         System.currentTimeMillis() - osdTouchAt > 5000L
                     ) {
                         osdVisible = false
                     }
                     delay(1000L)
+                }
+            }
+
+            LaunchedEffect(quickBarToken) {
+                if (quickBarToken > 0L) {
+                    quickBarVisible = true
+                    delay(2500L)
+                    quickBarVisible = false
                 }
             }
 
@@ -420,7 +434,54 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         }
                     )
 
+                    if (!osdVisible && quickBarVisible) {
+                        val quickPct = if (playerDuration > 0.0) (playerTime / playerDuration).toFloat().coerceIn(0f, 1f) else 0f
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))
+                                )
+                                .padding(horizontal = 36.dp, vertical = 22.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = quickSeekLabel,
+                                    color = AmberCinema,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    text = "${MediaFormats.formatTime(playerTime)} / ${MediaFormats.formatTime(playerDuration)}",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { quickPct },
+                                modifier = Modifier.fillMaxWidth().height(5.dp),
+                                color = AmberCinema,
+                                trackColor = Color(0x33FFFFFF)
+                            )
+                        }
+                    }
+
                     if (osdVisible) {
+                        val seekBarFocus = remember { FocusRequester() }
+                        LaunchedEffect(osdVisible, playerPanel) {
+                            if (osdVisible && playerPanel == PlayerPanel.NONE) {
+                                delay(60L)
+                                runCatching { seekBarFocus.requestFocus() }
+                            }
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -472,14 +533,23 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                             }
 
                             Column {
-                                val pct = if (playerDuration > 0.0) (playerTime / playerDuration).toFloat().coerceIn(0f, 1f) else 0f
-                                LinearProgressIndicator(
-                                    progress = { pct },
-                                    modifier = Modifier.fillMaxWidth().height(5.dp),
-                                    color = AmberCinema,
-                                    trackColor = Color(0x33FFFFFF)
+                                TvSeekBar(
+                                    positionSec = playerTime,
+                                    durationSec = playerDuration,
+                                    focusRequester = seekBarFocus,
+                                    onInteract = { osdTouchAt = System.currentTimeMillis() },
+                                    onScrubbingChange = { active -> isScrubbing = active },
+                                    onCommitSeek = { targetSec ->
+                                        playerTime = targetSec
+                                        KinevoMpvEngine.seekAbsolute(targetSec)
+                                        osdTouchAt = System.currentTimeMillis()
+                                    },
+                                    onTogglePause = {
+                                        KinevoMpvEngine.togglePause()
+                                        osdTouchAt = System.currentTimeMillis()
+                                    }
                                 )
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -556,14 +626,14 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                 when (playerPanel) {
                                     PlayerPanel.VIDEO -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         TvCardRow(
-                                            title = "HW Copy (recomendado)",
-                                            subtitle = "mediacodec-copy + vo=gpu · Ideal para ASS y 4K",
+                                            title = "HW Copy",
+                                            subtitle = "mediacodec-copy + vo=gpu · Alternativa para ASS complejos",
                                             badge = if (hwdecMode == KinevoMpvEngine.HWDEC_COPY) "ACTIVO" else "",
                                             onClick = { switchDecoderMode(KinevoMpvEngine.HWDEC_COPY) }
                                         )
                                         TvCardRow(
-                                            title = "HW Embed (directo)",
-                                            subtitle = "mediacodec_embed · Alternativa si 4K se ve negro",
+                                            title = "HW Embed (predeterminado)",
+                                            subtitle = "mediacodec_embed · Recomendado para TCL C725",
                                             badge = if (hwdecMode == KinevoMpvEngine.HWDEC_EMBED) "ACTIVO" else "",
                                             onClick = { switchDecoderMode(KinevoMpvEngine.HWDEC_EMBED) }
                                         )
@@ -779,8 +849,19 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         currentScreen = if (activeSource != null) TvScreen.BROWSER else TvScreen.HOME
     }
 
+    private fun quickSeek(seconds: Int) {
+        KinevoMpvEngine.seekBy(seconds)
+        val next = (playerTime + seconds).let {
+            if (playerDuration > 0.0) it.coerceIn(0.0, playerDuration) else it.coerceAtLeast(0.0)
+        }
+        playerTime = next
+        quickSeekLabel = if (seconds >= 0) "+${seconds} s" else "${seconds} s"
+        quickBarToken = System.currentTimeMillis()
+    }
+
     private fun touchOsd() {
         osdVisible = true
+        quickBarVisible = false
         osdTouchAt = System.currentTimeMillis()
     }
 
@@ -804,41 +885,63 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (currentScreen == TvScreen.PLAYER) {
-            touchOsd()
             return when (keyCode) {
                 KeyEvent.KEYCODE_BACK -> {
                     if (playerPanel != PlayerPanel.NONE) {
                         playerPanel = PlayerPanel.NONE
+                        touchOsd()
                     } else {
                         exitPlayer()
                     }
                     true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    KinevoMpvEngine.seekBy(-10)
+                    quickSeek(-10)
                     true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    KinevoMpvEngine.seekBy(10)
+                    quickSeek(10)
                     true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    touchOsd()
                     KinevoMpvEngine.togglePause()
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (!osdVisible) {
-                        KinevoMpvEngine.seekBy(-10)
+                    if (playerPanel == PlayerPanel.NONE && !osdVisible) {
+                        quickSeek(-10)
                         true
-                    } else super.onKeyDown(keyCode, event)
+                    } else {
+                        osdTouchAt = System.currentTimeMillis()
+                        super.onKeyDown(keyCode, event)
+                    }
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (!osdVisible) {
-                        KinevoMpvEngine.seekBy(10)
+                    if (playerPanel == PlayerPanel.NONE && !osdVisible) {
+                        quickSeek(10)
                         true
-                    } else super.onKeyDown(keyCode, event)
+                    } else {
+                        osdTouchAt = System.currentTimeMillis()
+                        super.onKeyDown(keyCode, event)
+                    }
                 }
-                else -> super.onKeyDown(keyCode, event)
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER -> {
+                    if (playerPanel == PlayerPanel.NONE && !osdVisible) {
+                        touchOsd()
+                        true
+                    } else {
+                        osdTouchAt = System.currentTimeMillis()
+                        super.onKeyDown(keyCode, event)
+                    }
+                }
+                else -> {
+                    osdTouchAt = System.currentTimeMillis()
+                    super.onKeyDown(keyCode, event)
+                }
             }
         }
         if (keyCode == KeyEvent.KEYCODE_BACK) {
