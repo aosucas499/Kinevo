@@ -11,9 +11,15 @@ object KinevoMpvEngine {
     const val DEMUXER_MAX_BYTES = "108MiB"
     const val DEMUXER_BACK_BYTES = "44MiB"
     const val READAHEAD_SECONDS = "18"
-    const val HWDEC_MODE = "mediacodec-copy"
+
+    const val HWDEC_COPY = "mediacodec-copy"
+    const val HWDEC_EMBED = "mediacodec"
+    const val HWDEC_SOFTWARE = "no"
 
     private var initialized = false
+    private var surfaceAttached = false
+    private var currentHwdec = HWDEC_COPY
+    private var earcPassthrough = false
 
     fun installConfigIfNeeded(context: Context): File {
         val confDir = File(context.filesDir, "mpv").apply { mkdirs() }
@@ -30,29 +36,97 @@ object KinevoMpvEngine {
         MPVLib.create(context.applicationContext)
         MPVLib.setOptionString("config", "yes")
         MPVLib.setOptionString("config-dir", confDir)
-        MPVLib.setOptionString("hwdec", HWDEC_MODE)
+        // Mantener vo=null hasta que exista un Surface válido con android-surface-size
+        MPVLib.setOptionString("vo", "null")
+        MPVLib.setOptionString("force-window", "no")
+        MPVLib.setOptionString("gpu-context", "android")
+        MPVLib.setOptionString("gpu-api", "opengl")
+        MPVLib.setOptionString("opengl-es", "yes")
+        MPVLib.setOptionString("hwdec", currentHwdec)
+        MPVLib.setOptionString("hwdec-codecs", "all")
         MPVLib.setOptionString("demuxer-max-bytes", DEMUXER_MAX_BYTES)
         MPVLib.setOptionString("demuxer-max-back-bytes", DEMUXER_BACK_BYTES)
         MPVLib.setOptionString("demuxer-readahead-secs", READAHEAD_SECONDS)
         MPVLib.setOptionString("cache", "yes")
+        MPVLib.setOptionString("ao", "audiotrack,opensles")
+        MPVLib.setOptionString("audio-spdif", "")
         MPVLib.setOptionString("sub-ass", "yes")
         MPVLib.setOptionString("sub-auto", "fuzzy")
         MPVLib.setOptionString("slang", "spa,es,eng")
-        MPVLib.setOptionString("alang", "eng,spa,es")
+        MPVLib.setOptionString("alang", "spa,es,eng,en")
+        MPVLib.setOptionString("msg-level", "all=warn")
         MPVLib.init()
         initialized = true
     }
 
-    fun attachSurface(surface: Surface) {
-        if (initialized) MPVLib.attachSurface(surface)
+    private fun preferredVo(): String =
+        if (currentHwdec == HWDEC_EMBED) "mediacodec_embed" else "gpu"
+
+    fun attachSurface(surface: Surface, width: Int = 0, height: Int = 0) {
+        if (!initialized) return
+        runCatching {
+            MPVLib.attachSurface(surface)
+            surfaceAttached = true
+            if (width > 0 && height > 0) {
+                MPVLib.setPropertyString("android-surface-size", "${width}x${height}")
+            }
+            MPVLib.setPropertyString("force-window", "yes")
+            MPVLib.setPropertyString("vo", preferredVo())
+        }
+    }
+
+    fun updateSurfaceSize(width: Int, height: Int) {
+        if (!initialized || width <= 0 || height <= 0) return
+        runCatching {
+            MPVLib.setPropertyString("android-surface-size", "${width}x${height}")
+        }
     }
 
     fun detachSurface() {
-        if (initialized) MPVLib.detachSurface()
+        if (!initialized) return
+        surfaceAttached = false
+        runCatching {
+            MPVLib.setPropertyString("vo", "null")
+            MPVLib.setPropertyString("force-window", "no")
+            MPVLib.detachSurface()
+        }
+    }
+
+    fun getDecoderMode(): String = currentHwdec
+
+    fun setDecoderMode(mode: String) {
+        currentHwdec = when (mode) {
+            HWDEC_EMBED -> HWDEC_EMBED
+            HWDEC_SOFTWARE -> HWDEC_SOFTWARE
+            else -> HWDEC_COPY
+        }
+        if (!initialized) return
+        runCatching {
+            MPVLib.setPropertyString("hwdec", currentHwdec)
+            if (surfaceAttached) {
+                MPVLib.setPropertyString("vo", preferredVo())
+            }
+        }
+    }
+
+    fun isEarcPassthrough(): Boolean = earcPassthrough
+
+    fun setEarcPassthrough(enabled: Boolean) {
+        earcPassthrough = enabled
+        if (!initialized) return
+        runCatching {
+            MPVLib.setPropertyString("audio-spdif", if (enabled) "ac3,eac3,dts-hd,dts" else "")
+        }
     }
 
     fun loadFile(uri: String, startPositionSec: Double = 0.0) {
         if (!initialized) return
+        if (surfaceAttached) {
+            runCatching {
+                MPVLib.setPropertyString("force-window", "yes")
+                MPVLib.setPropertyString("vo", preferredVo())
+            }
+        }
         if (startPositionSec > 1.0) {
             MPVLib.setPropertyString("start", startPositionSec.toString())
         } else {
@@ -65,7 +139,30 @@ object KinevoMpvEngine {
     fun addSubtitle(uri: String, select: Boolean = false) {
         if (!initialized) return
         val mode = if (select) "select" else "auto"
-        MPVLib.command(arrayOf("sub-add", uri, mode))
+        runCatching { MPVLib.command(arrayOf("sub-add", uri, mode)) }
+    }
+
+    fun isFileLoaded(): Boolean {
+        if (!initialized) return false
+        val tracks = runCatching { MPVLib.getPropertyInt("track-list/count") ?: 0 }.getOrDefault(0)
+        return tracks > 0 || getDuration() > 0.0
+    }
+
+    fun getDiagnostics(): String {
+        if (!initialized) return ""
+        val vo = runCatching { MPVLib.getPropertyString("current-vo") }.getOrNull().orEmpty()
+        val hw = runCatching { MPVLib.getPropertyString("hwdec-current") }.getOrNull().orEmpty()
+        val vCodec = runCatching { MPVLib.getPropertyString("video-codec") }.getOrNull().orEmpty()
+        val w = runCatching { MPVLib.getPropertyInt("video-params/w") ?: 0 }.getOrDefault(0)
+        val h = runCatching { MPVLib.getPropertyInt("video-params/h") ?: 0 }.getOrDefault(0)
+        val aCodec = runCatching { MPVLib.getPropertyString("audio-codec-name") }.getOrNull().orEmpty()
+        val parts = mutableListOf<String>()
+        if (w > 0 && h > 0) parts.add("${w}x${h}")
+        if (vCodec.isNotBlank()) parts.add(vCodec.substringBefore(" "))
+        if (vo.isNotBlank()) parts.add("vo=$vo")
+        if (hw.isNotBlank()) parts.add("hw=$hw")
+        if (aCodec.isNotBlank()) parts.add("aud=$aCodec")
+        return parts.joinToString(" · ")
     }
 
     fun togglePause() {
@@ -78,7 +175,7 @@ object KinevoMpvEngine {
 
     fun isPaused(): Boolean {
         if (!initialized) return false
-        return MPVLib.getPropertyString("pause") == "yes"
+        return runCatching { MPVLib.getPropertyString("pause") == "yes" }.getOrDefault(false)
     }
 
     fun seekBy(seconds: Int) {
@@ -146,6 +243,7 @@ object KinevoMpvEngine {
 
     fun release() {
         if (!initialized) return
+        surfaceAttached = false
         runCatching { MPVLib.destroy() }
         initialized = false
     }

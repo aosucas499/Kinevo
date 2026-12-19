@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Etiqueta del Release (ej. v1.1.0). Déjalo vacío para usar la versión de Gradle.'
+        description: 'Etiqueta del Release (ej. v1.2.0). Déjalo vacío para usar la versión de Gradle.'
         required: false
         type: string
         default: ''
@@ -41,7 +41,7 @@ jobs:
         working-directory: .
         run: |
           APP_VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' android-tv/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')"
-          APP_VERSION="${APP_VERSION:-1.1.0}"
+          APP_VERSION="${APP_VERSION:-1.2.0}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version_tag }}" ]]; then
             TAG="${{ inputs.version_tag }}"
             RELEASE_NAME="Kinevo Android TV ${TAG}"
@@ -154,21 +154,24 @@ jobs:
           body: |
             ## Kinevo v${{ steps.meta.outputs.app_version }} para Android TV (TCL C725)
 
-            **Explorador interno sin selectores externos ni copia de archivos.** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
+            **Fix de vídeo en negro + streaming rápido NFSv3/SMBv2-v3 + audio PCM universal.** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
 
-            ### Cómo confirmar que tienes la versión correcta en tu TV
-            - Al abrir Kinevo en el TCL C725, verás **`v${{ steps.meta.outputs.app_version }} · Explorador interno`** arriba a la izquierda.
-            - En Inicio solo aparecen **Discos USB (`/storage/*`)**, **Servidores SMB/NFS guardados**, **Escanear red** y **+ Añadir servidor** (ya no existe el botón antiguo que abría exploradores externos).
-            - Si Android muestra error al actualizar sobre una APK previa, desinstala la versión anterior e instala este `.apk`.
+            ### Novedades v${{ steps.meta.outputs.app_version }}
+            - **Salida de vídeo corregida:** `vo=gpu` / `mediacodec_embed` se vinculan al ciclo de vida real del `Surface` enviando `android-surface-size`.
+            - **Selector en el OSD (`Vídeo`):** cambia en vivo entre **HW Copy**, **HW Embed** y **Software (CPU)**.
+            - **Audio PCM universal por defecto** con interruptor **HDMI eARC Passthrough** dentro del panel **Audio**.
+            - **Red optimizada:** acceso aleatorio real por *offset* en **NFSv3** (`NfsFileInputStream(file, offset, 256 KB)`), reutilización de sesión en **SMBv2/v3** y soporte de tamaño desconocido en el proxy `127.0.0.1`.
+            - **Diagnóstico visible** en la barra superior del reproductor (`vo`, `hw`, resolución, códec y errores de red).
 
             ### Perfil incluido
-            - **Aceleración HW:** `mediacodec-copy`
-            - **Red y rebobinado:** Proxy HTTP/1.1 local (`127.0.0.1`) con `Range` en bloques de 512 KB
+            - **Aceleración HW:** `mediacodec-copy` (ajustable en vivo desde **Vídeo**)
+            - **Red y rebobinado:** Proxy HTTP/1.1 local (`127.0.0.1`) con `Range` en bloques de 256 KB
             - **Caché RAM:** `108 MiB` adelante / `44 MiB` de rebobinado
-            - **Audio:** `HDMI eARC passthrough` (AC-3 / E-AC-3 / DTS-HD)
+            - **Audio:** `PCM` universal (toggle `HDMI eARC` en panel **Audio**)
             - **ABIs:** `armeabi-v7a` y `arm64-v8a`
 
             ### Instalación rápida
             1. Descarga el archivo `.apk` adjunto.
             2. Instálalo en tu Android TV vía **USB**, **Send Files to TV** o `adb install -r`.
-            3. Verifica opcionalmente la integridad con `SHA256SUMS.txt`.
+            3. En la pantalla principal verás **`v${{ steps.meta.outputs.app_version }} · Explorador interno`**.
+            4. Verifica opcionalmente la integridad con `SHA256SUMS.txt`.

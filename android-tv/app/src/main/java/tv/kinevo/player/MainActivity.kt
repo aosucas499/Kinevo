@@ -1,6 +1,7 @@
 package tv.kinevo.player
 
 import android.content.Intent
+import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -77,7 +78,7 @@ import tv.kinevo.player.ui.TvCardRow
 import java.io.File
 
 private enum class TvScreen { HOME, SCANNER, ADD_SERVER, BROWSER, PLAYER }
-private enum class PlayerPanel { NONE, AUDIO, SUBS }
+private enum class PlayerPanel { NONE, VIDEO, AUDIO, SUBS }
 
 private data class ActiveSource(
     val id: String,
@@ -92,7 +93,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var store: KinevoStore
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
-    private var appVersion by mutableStateOf("1.1.0")
+    private var appVersion by mutableStateOf("1.2.0")
     private var hasStorageAccess by mutableStateOf(true)
     private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
@@ -119,6 +120,10 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var playerTime by mutableDoubleStateOf(0.0)
     private var playerDuration by mutableDoubleStateOf(0.0)
     private var playerPaused by mutableStateOf(false)
+    private var playerDiag by mutableStateOf("")
+    private var playerError by mutableStateOf<String?>(null)
+    private var hwdecMode by mutableStateOf(KinevoMpvEngine.HWDEC_COPY)
+    private var earcPassthrough by mutableStateOf(false)
     private var osdVisible by mutableStateOf(true)
     private var osdTouchAt by mutableLongStateOf(0L)
     private var playerPanel by mutableStateOf(PlayerPanel.NONE)
@@ -138,8 +143,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         appVersion = runCatching {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1.0"
-        }.getOrDefault("1.1.0")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.0"
+        }.getOrDefault("1.2.0")
 
         refreshStorageState()
         servers = store.loadServers()
@@ -242,19 +247,27 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 )
             }
 
-            // Sondeo ligero de tiempo y guardado automático cada 5s
+            // Sondeo ligero de tiempo, carga diferida de subtítulos y diagnóstico
             LaunchedEffect(currentScreen) {
                 var ticks = 0
                 while (currentScreen == TvScreen.PLAYER) {
                     playerTime = KinevoMpvEngine.getTimePos()
                     playerDuration = KinevoMpvEngine.getDuration()
                     playerPaused = KinevoMpvEngine.isPaused()
+                    playerDiag = KinevoMpvEngine.getDiagnostics()
+                    playerError = LocalRangeProxy.lastError
+                    if (pendingSubs.isNotEmpty() && (KinevoMpvEngine.isFileLoaded() || ticks >= 12)) {
+                        pendingSubs.forEachIndexed { idx, subUri ->
+                            KinevoMpvEngine.addSubtitle(subUri, select = idx == 0)
+                        }
+                        pendingSubs = emptyList()
+                    }
                     ticks++
                     if (ticks % 5 == 0 && playingProgressKey.isNotBlank()) {
                         store.saveProgress(playingProgressKey, playerTime, playerDuration)
                     }
                     if (osdVisible && !playerPaused && playerPanel == PlayerPanel.NONE &&
-                        System.currentTimeMillis() - osdTouchAt > 4500L
+                        System.currentTimeMillis() - osdTouchAt > 5000L
                     ) {
                         osdVisible = false
                     }
@@ -400,6 +413,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
+                                holder.setFormat(PixelFormat.RGBA_8888)
+                                setZOrderOnTop(false)
                                 holder.addCallback(this@MainActivity)
                             }
                         }
@@ -424,10 +439,12 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = playingSourceLabel,
+                                        text = if (playerDiag.isNotBlank()) "$playingSourceLabel · $playerDiag" else playingSourceLabel,
                                         color = AmberCinema,
                                         fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = playingTitle,
@@ -437,6 +454,16 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (!playerError.isNullOrBlank()) {
+                                        Text(
+                                            text = playerError.orEmpty(),
+                                            color = Color(0xFFF87171),
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 TvActionButton(
                                     text = "Cerrar",
@@ -474,10 +501,16 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         )
                                         TvActionButton(text = "+10s", onClick = { touchOsd(); KinevoMpvEngine.seekBy(10) })
                                         TvActionButton(text = "+30s", onClick = { touchOsd(); KinevoMpvEngine.seekBy(30) })
+                                        TvActionButton(text = "Vídeo", onClick = {
+                                            touchOsd()
+                                            hwdecMode = KinevoMpvEngine.getDecoderMode()
+                                            playerPanel = if (playerPanel == PlayerPanel.VIDEO) PlayerPanel.NONE else PlayerPanel.VIDEO
+                                        })
                                         TvActionButton(text = "Audio", onClick = {
                                             touchOsd()
                                             audioTracks = KinevoMpvEngine.listTracks("audio")
                                             audioDelayMs = KinevoMpvEngine.getAudioDelayMs()
+                                            earcPassthrough = KinevoMpvEngine.isEarcPassthrough()
                                             playerPanel = if (playerPanel == PlayerPanel.AUDIO) PlayerPanel.NONE else PlayerPanel.AUDIO
                                         })
                                         TvActionButton(text = "Subtítulos", onClick = {
@@ -508,7 +541,11 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        if (playerPanel == PlayerPanel.AUDIO) "Pistas de audio" else "Subtítulos",
+                                        when (playerPanel) {
+                                            PlayerPanel.VIDEO -> "Decodificación de vídeo"
+                                            PlayerPanel.AUDIO -> "Pistas de audio"
+                                            else -> "Subtítulos"
+                                        },
                                         color = Color.White,
                                         fontSize = 18.sp,
                                         fontWeight = FontWeight.Bold
@@ -516,73 +553,108 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     TvActionButton(text = "Cerrar", onClick = { playerPanel = PlayerPanel.NONE })
                                 }
                                 Spacer(Modifier.height(12.dp))
-                                if (playerPanel == PlayerPanel.SUBS) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TvActionButton(text = "-100 ms", onClick = {
-                                            subDelayMs -= 100
-                                            KinevoMpvEngine.setSubDelayMs(subDelayMs)
-                                        })
-                                        Text(
-                                            "${subDelayMs} ms",
-                                            color = AmberCinema,
-                                            fontFamily = FontFamily.Monospace,
-                                            modifier = Modifier.align(Alignment.CenterVertically)
+                                when (playerPanel) {
+                                    PlayerPanel.VIDEO -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TvCardRow(
+                                            title = "HW Copy (recomendado)",
+                                            subtitle = "mediacodec-copy + vo=gpu · Ideal para ASS y 4K",
+                                            badge = if (hwdecMode == KinevoMpvEngine.HWDEC_COPY) "ACTIVO" else "",
+                                            onClick = { switchDecoderMode(KinevoMpvEngine.HWDEC_COPY) }
                                         )
-                                        TvActionButton(text = "+100 ms", onClick = {
-                                            subDelayMs += 100
-                                            KinevoMpvEngine.setSubDelayMs(subDelayMs)
-                                        })
-                                    }
-                                    Spacer(Modifier.height(12.dp))
-                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        item {
-                                            TvCardRow(
-                                                title = "Desactivar subtítulos",
-                                                subtitle = "",
-                                                onClick = { KinevoMpvEngine.selectSubtitleTrack(null); playerPanel = PlayerPanel.NONE }
-                                            )
-                                        }
-                                        items(subTracks, key = { "sub-${it.id}" }) { t ->
-                                            val label = t.title.ifBlank { "Pista ${t.id}" }
-                                            TvCardRow(
-                                                title = label,
-                                                subtitle = "${t.lang.ifBlank { "und" }} · ${t.codec}",
-                                                badge = if (t.selected) "ACTIVA" else "",
-                                                onClick = { KinevoMpvEngine.selectSubtitleTrack(t.id); playerPanel = PlayerPanel.NONE }
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TvActionButton(text = "-50 ms", onClick = {
-                                            audioDelayMs -= 50
-                                            KinevoMpvEngine.setAudioDelayMs(audioDelayMs)
-                                        })
-                                        Text(
-                                            "${audioDelayMs} ms",
-                                            color = AmberCinema,
-                                            fontFamily = FontFamily.Monospace,
-                                            modifier = Modifier.align(Alignment.CenterVertically)
+                                        TvCardRow(
+                                            title = "HW Embed (directo)",
+                                            subtitle = "mediacodec_embed · Alternativa si 4K se ve negro",
+                                            badge = if (hwdecMode == KinevoMpvEngine.HWDEC_EMBED) "ACTIVO" else "",
+                                            onClick = { switchDecoderMode(KinevoMpvEngine.HWDEC_EMBED) }
                                         )
-                                        TvActionButton(text = "+50 ms", onClick = {
-                                            audioDelayMs += 50
-                                            KinevoMpvEngine.setAudioDelayMs(audioDelayMs)
-                                        })
+                                        TvCardRow(
+                                            title = "Software (CPU)",
+                                            subtitle = "Compatibilidad máxima para códecs antiguos o Hi10p",
+                                            badge = if (hwdecMode == KinevoMpvEngine.HWDEC_SOFTWARE) "ACTIVO" else "",
+                                            onClick = { switchDecoderMode(KinevoMpvEngine.HWDEC_SOFTWARE) }
+                                        )
                                     }
-                                    Spacer(Modifier.height(12.dp))
-                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items(audioTracks, key = { "aud-${it.id}" }) { t ->
-                                            val label = t.title.ifBlank { "Pista ${t.id}" }
-                                            TvCardRow(
-                                                title = label,
-                                                subtitle = "${t.lang.ifBlank { "und" }} · ${t.codec}",
-                                                badge = if (t.selected) "ACTIVA" else "",
-                                                onClick = { KinevoMpvEngine.selectAudioTrack(t.id); playerPanel = PlayerPanel.NONE }
+
+                                    PlayerPanel.SUBS -> {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TvActionButton(text = "-100 ms", onClick = {
+                                                subDelayMs -= 100
+                                                KinevoMpvEngine.setSubDelayMs(subDelayMs)
+                                            })
+                                            Text(
+                                                "${subDelayMs} ms",
+                                                color = AmberCinema,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.align(Alignment.CenterVertically)
                                             )
+                                            TvActionButton(text = "+100 ms", onClick = {
+                                                subDelayMs += 100
+                                                KinevoMpvEngine.setSubDelayMs(subDelayMs)
+                                            })
                                         }
-                                        if (audioTracks.isEmpty()) {
+                                        Spacer(Modifier.height(12.dp))
+                                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             item {
-                                                Text("No se detectaron pistas adicionales.", color = TextMuted, fontSize = 13.sp)
+                                                TvCardRow(
+                                                    title = "Desactivar subtítulos",
+                                                    subtitle = "",
+                                                    onClick = { KinevoMpvEngine.selectSubtitleTrack(null); playerPanel = PlayerPanel.NONE }
+                                                )
+                                            }
+                                            items(subTracks, key = { "sub-${it.id}" }) { t ->
+                                                val label = t.title.ifBlank { "Pista ${t.id}" }
+                                                TvCardRow(
+                                                    title = label,
+                                                    subtitle = "${t.lang.ifBlank { "und" }} · ${t.codec}",
+                                                    badge = if (t.selected) "ACTIVA" else "",
+                                                    onClick = { KinevoMpvEngine.selectSubtitleTrack(t.id); playerPanel = PlayerPanel.NONE }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    else -> {
+                                        TvCardRow(
+                                            title = if (earcPassthrough) "Salida: HDMI eARC Passthrough" else "Salida: PCM universal (TV)",
+                                            subtitle = if (earcPassthrough) "Envía AC3/EAC3/DTS directo al receptor" else "Compatible con altavoces TCL C725 y barras ARC",
+                                            badge = if (earcPassthrough) "eARC" else "PCM",
+                                            onClick = {
+                                                earcPassthrough = !earcPassthrough
+                                                KinevoMpvEngine.setEarcPassthrough(earcPassthrough)
+                                            }
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TvActionButton(text = "-50 ms", onClick = {
+                                                audioDelayMs -= 50
+                                                KinevoMpvEngine.setAudioDelayMs(audioDelayMs)
+                                            })
+                                            Text(
+                                                "${audioDelayMs} ms",
+                                                color = AmberCinema,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.align(Alignment.CenterVertically)
+                                            )
+                                            TvActionButton(text = "+50 ms", onClick = {
+                                                audioDelayMs += 50
+                                                KinevoMpvEngine.setAudioDelayMs(audioDelayMs)
+                                            })
+                                        }
+                                        Spacer(Modifier.height(12.dp))
+                                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(audioTracks, key = { "aud-${it.id}" }) { t ->
+                                                val label = t.title.ifBlank { "Pista ${t.id}" }
+                                                TvCardRow(
+                                                    title = label,
+                                                    subtitle = "${t.lang.ifBlank { "und" }} · ${t.codec}",
+                                                    badge = if (t.selected) "ACTIVA" else "",
+                                                    onClick = { KinevoMpvEngine.selectAudioTrack(t.id); playerPanel = PlayerPanel.NONE }
+                                                )
+                                            }
+                                            if (audioTracks.isEmpty()) {
+                                                item {
+                                                    Text("No se detectaron pistas adicionales.", color = TextMuted, fontSize = 13.sp)
+                                                }
                                             }
                                         }
                                     }
@@ -665,6 +737,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         playerTime = startAt
         playerDuration = 0.0
         playerPaused = false
+        playerDiag = ""
+        playerError = null
         playerPanel = PlayerPanel.NONE
         touchOsd()
         currentScreen = TvScreen.PLAYER
@@ -674,13 +748,21 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun switchDecoderMode(mode: String) {
+        val currentPos = KinevoMpvEngine.getTimePos()
+        hwdecMode = mode
+        KinevoMpvEngine.setDecoderMode(mode)
+        playerPanel = PlayerPanel.NONE
+        touchOsd()
+        if (playingUri != null) {
+            pendingStartSec = currentPos
+            loadCurrentIntoMpv()
+        }
+    }
+
     private fun loadCurrentIntoMpv() {
         val uri = playingUri ?: return
         KinevoMpvEngine.loadFile(uri, pendingStartSec)
-        pendingSubs.forEachIndexed { idx, subUri ->
-            KinevoMpvEngine.addSubtitle(subUri, select = idx == 0)
-        }
-        pendingSubs = emptyList()
     }
 
     private fun exitPlayer() {
@@ -691,6 +773,9 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         LocalRangeProxy.clearAll()
         playerPanel = PlayerPanel.NONE
         playingUri = null
+        pendingSubs = emptyList()
+        playerDiag = ""
+        playerError = null
         currentScreen = if (activeSource != null) TvScreen.BROWSER else TvScreen.HOME
     }
 
@@ -700,14 +785,17 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        KinevoMpvEngine.attachSurface(holder.surface)
+        val frame = holder.surfaceFrame
+        KinevoMpvEngine.attachSurface(holder.surface, frame.width(), frame.height())
         surfaceReady = true
         if (currentScreen == TvScreen.PLAYER && playingUri != null) {
             loadCurrentIntoMpv()
         }
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        KinevoMpvEngine.updateSurfaceSize(width, height)
+    }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false

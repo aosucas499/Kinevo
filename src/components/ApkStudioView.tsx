@@ -94,7 +94,7 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
           <p className="font-mono text-xs text-[#F59E0B]">01</p>
           <h2 className="mt-1 font-display text-base font-semibold text-white">Sin copias ni selector externo</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Reproduce SMB (<span className="font-mono text-zinc-200">smbj</span>), NFSv3 (<span className="font-mono text-zinc-200">nfs-client</span>) y discos USB directamente mediante bloques de 512 KB en <span className="font-mono text-zinc-200">127.0.0.1</span>.
+            Reproduce SMB (<span className="font-mono text-zinc-200">smbj</span>), NFSv3 (<span className="font-mono text-zinc-200">nfs-client</span>) y discos USB directamente mediante bloques de 256 KB en <span className="font-mono text-zinc-200">127.0.0.1</span>.
           </p>
           <button
             type="button"
@@ -108,7 +108,7 @@ export function ApkStudioView({ settings, sources, onNotify }: ApkStudioViewProp
           <p className="font-mono text-xs text-[#F59E0B]">02</p>
           <h2 className="mt-1 font-display text-base font-semibold text-white">Publica la APK en Releases</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Cada push a <span className="font-mono text-zinc-200">main</span> o etiqueta <span className="font-mono text-zinc-200">v1.1.0</span> valida que no haya selectores externos y publica la APK con <span className="font-mono text-zinc-200">libmpv 0.4.1</span> y <span className="font-mono text-zinc-200">SHA256SUMS.txt</span>.
+            Cada push a <span className="font-mono text-zinc-200">main</span> o etiqueta <span className="font-mono text-zinc-200">v1.2.0</span> valida que no haya selectores externos y publica la APK con <span className="font-mono text-zinc-200">libmpv 0.4.1</span> y <span className="font-mono text-zinc-200">SHA256SUMS.txt</span>.
           </p>
           <button
             type="button"

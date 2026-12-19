@@ -223,7 +223,7 @@ export function HomeView({
             USB local y compilación APK
           </h3>
           <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-            Incluye explorador interno directo para discos USB (<span className="font-mono text-zinc-200">/storage/*</span>) y un flujo de GitHub Actions blindado que genera la APK v1.1.0 en Releases sin selectores externos.
+            Incluye explorador interno directo para discos USB (<span className="font-mono text-zinc-200">/storage/*</span>) y un flujo de GitHub Actions blindado que genera la APK v1.2.0 en Releases sin selectores externos.
           </p>
         </div>
       </section>

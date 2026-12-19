@@ -7,9 +7,12 @@ import com.emc.ecs.nfsclient.rpc.CredentialUnix
 
 /**
  * Explorador y lector NFSv3 directo basado en com.emc.ecs:nfs-client (RFC 1813).
- * Funciona con streaming por bloques sobre el proxy HTTP Range sin copiar archivos.
+ * Usa NfsFileInputStream(file, offset, bufferSize) para acceso aleatorio real
+ * sin recorrer el archivo desde el byte 0.
  */
 object NfsBrowserClient {
+
+    private const val STREAM_BUFFER_BYTES = 256 * 1024
 
     private fun connect(server: NetworkServer): Nfs3 {
         val export = if (server.sharePath.startsWith("/")) server.sharePath else "/${server.sharePath}"
@@ -49,19 +52,43 @@ object NfsBrowserClient {
     fun createStreamSource(server: NetworkServer, entry: BrowserEntry): RangeStreamSource {
         val path = normalizePath(entry.path)
         return object : RangeStreamSource {
+            private val lock = Any()
+            @Volatile
+            private var cachedNfs: Nfs3? = null
+            @Volatile
+            private var cachedLength: Long = entry.sizeBytes
+
             override val fileName: String = entry.name
             override val contentType: String = MediaFormats.mimeFor(entry.name)
-            override val length: Long = entry.sizeBytes
+            override val length: Long
+                get() {
+                    if (cachedLength <= 0L) {
+                        runCatching {
+                            val nfs = ensureConnected()
+                            val len = Nfs3File(nfs, path).length()
+                            if (len > 0L) cachedLength = len
+                        }
+                    }
+                    return cachedLength
+                }
+
+            private fun ensureConnected(): Nfs3 {
+                cachedNfs?.let { return it }
+                return synchronized(lock) {
+                    cachedNfs ?: connect(server).also { cachedNfs = it }
+                }
+            }
 
             override fun openRange(startOffset: Long, lengthToRead: Long): CloseableByteReader {
-                val nfs = connect(server)
-                val remoteFile = Nfs3File(nfs, path)
-                val input = NfsFileInputStream(remoteFile)
-                var remainingSkip = startOffset
-                while (remainingSkip > 0L) {
-                    val skipped = input.skip(remainingSkip)
-                    if (skipped <= 0L) break
-                    remainingSkip -= skipped
+                val safeOffset = startOffset.coerceAtLeast(0L)
+                val input = try {
+                    val nfs = ensureConnected()
+                    NfsFileInputStream(Nfs3File(nfs, path), safeOffset, STREAM_BUFFER_BYTES)
+                } catch (_: Throwable) {
+                    // Un único reintento con conexión fresca por si el servidor cerró el socket
+                    synchronized(lock) { cachedNfs = null }
+                    val nfs = ensureConnected()
+                    NfsFileInputStream(Nfs3File(nfs, path), safeOffset, STREAM_BUFFER_BYTES)
                 }
                 return object : CloseableByteReader {
                     override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
@@ -72,6 +99,10 @@ object NfsBrowserClient {
                         runCatching { input.close() }
                     }
                 }
+            }
+
+            override fun close() {
+                synchronized(lock) { cachedNfs = null }
             }
         }
     }

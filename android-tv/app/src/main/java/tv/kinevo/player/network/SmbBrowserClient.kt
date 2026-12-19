@@ -8,13 +8,15 @@ import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.connection.Connection
+import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
 
 /**
  * Explorador y lector SMBv2/SMBv3 directo basado en smbj.
- * Lee rangos exactos con file.read(buffer, fileOffset) sin copiar archivos.
+ * Reutiliza la sesión activa durante la reproducción y lee por offset exacto sin copiar archivos.
  */
 object SmbBrowserClient {
 
@@ -70,28 +72,72 @@ object SmbBrowserClient {
         val shareName = server.sharePath.trim().trim('/', '\\')
         val port = if (server.port > 0) server.port else 445
         val remotePath = normalizeSharePath(entry.path)
+        val shareAccess = EnumSet.of(
+            SMB2ShareAccess.FILE_SHARE_READ,
+            SMB2ShareAccess.FILE_SHARE_WRITE,
+            SMB2ShareAccess.FILE_SHARE_DELETE
+        )
 
         return object : RangeStreamSource {
+            private val lock = Any()
+            private var client: SMBClient? = null
+            private var connection: Connection? = null
+            private var session: Session? = null
+            private var share: DiskShare? = null
+
             override val fileName: String = entry.name
             override val contentType: String = MediaFormats.mimeFor(entry.name)
             override val length: Long = entry.sizeBytes
 
-            override fun openRange(startOffset: Long, lengthToRead: Long): CloseableByteReader {
-                val client = createClient()
-                val connection = client.connect(server.host, port)
-                val session = connection.authenticate(authContext(server))
-                val share = session.connectShare(shareName) as DiskShare
-                val smbFile = share.openFile(
+            private fun resetConnectionLocked() {
+                runCatching { share?.close() }
+                runCatching { session?.close() }
+                runCatching { connection?.close() }
+                runCatching { client?.close() }
+                share = null
+                session = null
+                connection = null
+                client = null
+            }
+
+            private fun ensureShareLocked(): DiskShare {
+                share?.let { existing ->
+                    if (existing.isConnected) return existing
+                    resetConnectionLocked()
+                }
+                val newClient = createClient()
+                val newConn = newClient.connect(server.host, port)
+                val newSession = newConn.authenticate(authContext(server))
+                val newShare = newSession.connectShare(shareName) as DiskShare
+                client = newClient
+                connection = newConn
+                session = newSession
+                share = newShare
+                return newShare
+            }
+
+            private fun openHandle() = synchronized(lock) {
+                val activeShare = ensureShareLocked()
+                activeShare.openFile(
                     remotePath,
                     EnumSet.of(AccessMask.GENERIC_READ),
                     EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
-                    EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
+                    shareAccess,
                     SMB2CreateDisposition.FILE_OPEN,
                     EnumSet.of(SMB2CreateOptions.FILE_RANDOM_ACCESS)
                 )
+            }
+
+            override fun openRange(startOffset: Long, lengthToRead: Long): CloseableByteReader {
+                val smbFile = try {
+                    openHandle()
+                } catch (_: Throwable) {
+                    synchronized(lock) { resetConnectionLocked() }
+                    openHandle()
+                }
 
                 return object : CloseableByteReader {
-                    private var cursor = startOffset
+                    private var cursor = startOffset.coerceAtLeast(0L)
 
                     override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
                         val bytesRead = smbFile.read(buffer, cursor, offset, count)
@@ -101,12 +147,12 @@ object SmbBrowserClient {
 
                     override fun close() {
                         runCatching { smbFile.close() }
-                        runCatching { share.close() }
-                        runCatching { session.close() }
-                        runCatching { connection.close() }
-                        runCatching { client.close() }
                     }
                 }
+            }
+
+            override fun close() {
+                synchronized(lock) { resetConnectionLocked() }
             }
         }
     }
