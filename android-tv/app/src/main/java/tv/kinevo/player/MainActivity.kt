@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var store: KinevoStore
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
-    private var appVersion by mutableStateOf("1.3.0")
+    private var appVersion by mutableStateOf("1.3.1")
     private var hasStorageAccess by mutableStateOf(true)
     private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
@@ -149,8 +149,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         appVersion = runCatching {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.0"
-        }.getOrDefault("1.3.0")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.1"
+        }.getOrDefault("1.3.1")
 
         refreshStorageState()
         servers = store.loadServers()

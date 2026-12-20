@@ -27,13 +27,23 @@ interface CloseableByteReader : Closeable {
 }
 
 /**
+ * Excepción controlada para errores recuperables de red o bloqueos temporales en el origen.
+ * Permite que el proxy responda 503 Service Unavailable en lugar de truncar un 206 activo.
+ */
+open class StreamUnavailableException(
+    override val message: String,
+    cause: Throwable? = null
+) : RuntimeException(message, cause)
+
+/**
  * Proxy HTTP/1.1 ligero escuchando exclusivamente en 127.0.0.1.
  * Soporta HEAD, GET, Range: bytes=start-end (206 Partial Content) y flujo de
- * longitud desconocida para que libmpv reproduzca y rebobine sobre SMB o NFS.
+ * longitud desconocida. Abre y valida el primer bloque antes de enviar cabeceras
+ * HTTP para evitar congelar libmpv si el NAS devuelve un bloqueo temporal.
  */
 object LocalRangeProxy {
 
-    private const val CHUNK_BYTES = 256 * 1024 // 256 KB por bloque (ágil y ligero en 2 GB RAM)
+    private const val CHUNK_BYTES = 128 * 1024 // 128 KB por bloque (ágil en saltos y ligero en 2 GB RAM)
 
     private val sources = ConcurrentHashMap<String, RangeStreamSource>()
     private val executor = Executors.newCachedThreadPool()
@@ -156,54 +166,119 @@ object LocalRangeProxy {
                 }
 
                 val contentLength = if (hasKnownLength) (end - start + 1L) else -1L
-                val out = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
-                val status = if (isPartial) "206 Partial Content" else "200 OK"
-                val headerBuilder = StringBuilder()
-                    .append("HTTP/1.1 ").append(status).append("\r\n")
-                    .append("Content-Type: ").append(source.contentType).append("\r\n")
-                    .append("Accept-Ranges: ").append(if (hasKnownLength) "bytes" else "none").append("\r\n")
-                    .append("Connection: close\r\n")
-                if (hasKnownLength) {
-                    headerBuilder.append("Content-Length: ").append(contentLength).append("\r\n")
-                }
-                if (isPartial && hasKnownLength) {
-                    headerBuilder
-                        .append("Content-Range: bytes ")
-                        .append(start).append("-").append(end)
-                        .append("/").append(totalLen).append("\r\n")
-                }
-                headerBuilder.append("\r\n")
-                out.write(headerBuilder.toString().toByteArray(Charsets.US_ASCII))
-                out.flush()
-                headersSent = true
 
-                if (method == "HEAD") return
+                if (method == "HEAD") {
+                    sendStreamHeaders(
+                        BufferedOutputStream(sock.getOutputStream(), 8 * 1024),
+                        source.contentType,
+                        isPartial,
+                        hasKnownLength,
+                        start,
+                        end,
+                        totalLen,
+                        contentLength
+                    )
+                    headersSent = true
+                    return
+                }
 
                 source.openRange(start, contentLength).use { reader ->
                     val buffer = ByteArray(CHUNK_BYTES)
                     var remaining = contentLength
-                    while (!hasKnownLength || remaining > 0L) {
-                        val want = if (hasKnownLength) {
-                            minOf(buffer.size.toLong(), remaining).toInt()
-                        } else {
-                            buffer.size
+
+                    // Validar apertura y primer bloque ANTES de enviar cabeceras HTTP
+                    val firstWant = if (hasKnownLength) {
+                        minOf(buffer.size.toLong(), remaining).toInt()
+                    } else {
+                        buffer.size
+                    }
+                    val firstRead = if (!hasKnownLength || remaining > 0L) {
+                        reader.read(buffer, 0, firstWant)
+                    } else {
+                        0
+                    }
+
+                    // Lectura válida: limpiar cualquier error previo para que no quede congelado en pantalla
+                    lastError = null
+
+                    val out = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
+                    sendStreamHeaders(
+                        out,
+                        source.contentType,
+                        isPartial,
+                        hasKnownLength,
+                        start,
+                        end,
+                        totalLen,
+                        contentLength
+                    )
+                    headersSent = true
+
+                    if (firstRead > 0) {
+                        out.write(buffer, 0, firstRead)
+                        if (hasKnownLength) remaining -= firstRead
+                    }
+
+                    if (firstRead >= 0) {
+                        while (!hasKnownLength || remaining > 0L) {
+                            val want = if (hasKnownLength) {
+                                minOf(buffer.size.toLong(), remaining).toInt()
+                            } else {
+                                buffer.size
+                            }
+                            val read = reader.read(buffer, 0, want)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            if (hasKnownLength) remaining -= read
                         }
-                        val read = reader.read(buffer, 0, want)
-                        if (read <= 0) break
-                        out.write(buffer, 0, read)
-                        if (hasKnownLength) remaining -= read
                     }
                     out.flush()
                 }
             } catch (_: IOException) {
                 // Es normal que libmpv cierre una conexión de sonda al buscar en un MKV
-            } catch (err: Throwable) {
-                lastError = "Proxy red: ${err.message ?: err.javaClass.simpleName}"
+            } catch (err: StreamUnavailableException) {
+                lastError = err.message
                 if (!headersSent) {
-                    runCatching { sendSimple(sock, "502 Bad Gateway") }
+                    runCatching { sendSimple(sock, "503 Service Unavailable", retryAfterSeconds = 1) }
+                }
+            } catch (err: Throwable) {
+                val msg = err.message ?: err.javaClass.simpleName
+                lastError = if (msg.startsWith("El NAS")) msg else "Proxy red: $msg"
+                if (!headersSent) {
+                    runCatching { sendSimple(sock, "503 Service Unavailable", retryAfterSeconds = 1) }
                 }
             }
         }
+    }
+
+    private fun sendStreamHeaders(
+        out: BufferedOutputStream,
+        contentType: String,
+        isPartial: Boolean,
+        hasKnownLength: Boolean,
+        start: Long,
+        end: Long,
+        totalLen: Long,
+        contentLength: Long
+    ) {
+        val status = if (isPartial) "206 Partial Content" else "200 OK"
+        val headerBuilder = StringBuilder()
+            .append("HTTP/1.1 ").append(status).append("\r\n")
+            .append("Content-Type: ").append(contentType).append("\r\n")
+            .append("Accept-Ranges: ").append(if (hasKnownLength) "bytes" else "none").append("\r\n")
+            .append("Connection: close\r\n")
+        if (hasKnownLength) {
+            headerBuilder.append("Content-Length: ").append(contentLength).append("\r\n")
+        }
+        if (isPartial && hasKnownLength) {
+            headerBuilder
+                .append("Content-Range: bytes ")
+                .append(start).append("-").append(end)
+                .append("/").append(totalLen).append("\r\n")
+        }
+        headerBuilder.append("\r\n")
+        out.write(headerBuilder.toString().toByteArray(Charsets.US_ASCII))
+        out.flush()
     }
 
     private fun readHttpHeaders(input: InputStream): String? {
@@ -226,8 +301,9 @@ object LocalRangeProxy {
         return if (sb.isNotEmpty()) sb.toString() else null
     }
 
-    private fun sendSimple(socket: Socket, status: String) {
-        val resp = "HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    private fun sendSimple(socket: Socket, status: String, retryAfterSeconds: Int? = null) {
+        val extra = if (retryAfterSeconds != null) "Retry-After: $retryAfterSeconds\r\n" else ""
+        val resp = "HTTP/1.1 $status\r\n${extra}Content-Length: 0\r\nConnection: close\r\n\r\n"
         socket.getOutputStream().write(resp.toByteArray(Charsets.US_ASCII))
         socket.getOutputStream().flush()
     }

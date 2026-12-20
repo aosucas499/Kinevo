@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Etiqueta del Release (ej. v1.3.0). Déjalo vacío para usar la versión de Gradle.'
+        description: 'Etiqueta del Release (ej. v1.3.1). Déjalo vacío para usar la versión de Gradle.'
         required: false
         type: string
         default: ''
@@ -41,7 +41,7 @@ jobs:
         working-directory: .
         run: |
           APP_VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' android-tv/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')"
-          APP_VERSION="${APP_VERSION:-1.3.0}"
+          APP_VERSION="${APP_VERSION:-1.3.1}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version_tag }}" ]]; then
             TAG="${{ inputs.version_tag }}"
             RELEASE_NAME="Kinevo Android TV ${TAG}"
@@ -154,17 +154,17 @@ jobs:
           body: |
             ## Kinevo v${{ steps.meta.outputs.app_version }} para Android TV (TCL C725)
 
-            **HW Embed predeterminado + foco corregido en Reanudar + mando D-Pad con barra de tiempo rápida.** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
+            **Corrección de bloqueo SMB al saltar en NAS (Samba) + HW Embed predeterminado + barra rápida.** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
 
             ### Novedades v${{ steps.meta.outputs.app_version }}
-            - **Vídeo predeterminado:** `HW Embed (mediacodec_embed)` activo por defecto (la opción confirmada en TCL C725). **HW Copy** y **Software** siguen disponibles en **Vídeo**.
-            - **Diálogo Reanudar arreglado:** ventana modal real con foco automático en **Reanudar** para que el mando nunca mueva la lista del fondo.
-            - **Controles del mando:** **Izquierda / Derecha** saltan **±10 s** (mini barra temporal); **Arriba / Abajo / OK** abren el menú de reproducción enfocado en la barra de tiempo.
-            - **Barra de tiempo rápida:** estando enfocada, **Izquierda / Derecha** saltan **±5 min** y aceleran progresivamente (**5 → 10 → 15 → 20 min**) al mantener pulsada la flecha.
+            - **Bloqueo SMB resuelto (`0xc0000054`):** un único manejador de solo lectura (`FILE_READ_DATA`) compartido por película con lecturas posicionales serializadas de 128 KB, evitando colisiones al adelantar o retroceder archivos grandes en NAS Samba.
+            - **Reintentos y recuperación automática:** ante bloqueos temporales o desconexiones SMB, reintenta (`120 → 250 → 500 → 900 ms`) con reapertura/reconexión limpia; el proxy HTTP local valida el primer bloque antes de responder `206` (devolviendo `503` si persiste) y borra el aviso cuando la reproducción se recupera.
+            - **Reconexión HTTP reforzada:** `reconnect_on_http_error=5xx` en `mpv.conf` para evitar pantallas congeladas o en negro.
+            - **Incluye todo lo de v1.3.0:** `HW Embed (mediacodec_embed)` predeterminado, foco corregido en el diálogo **Reanudar**, flechas **±10 s** con mini barra y barra rápida **±5 min** con aceleración progresiva.
 
             ### Perfil incluido
             - **Aceleración HW:** `mediacodec` + `mediacodec_embed` (ajustable en vivo desde **Vídeo**)
-            - **Red y rebobinado:** Proxy HTTP/1.1 local (`127.0.0.1`) con `Range` en bloques de 256 KB
+            - **Red y rebobinado:** Proxy HTTP/1.1 local (`127.0.0.1`) con `Range` en bloques de 128 KB
             - **Caché RAM:** `108 MiB` adelante / `44 MiB` de rebobinado
             - **Audio:** `PCM` universal (toggle `HDMI eARC` en panel **Audio**)
             - **ABIs:** `armeabi-v7a` y `arm64-v8a`
