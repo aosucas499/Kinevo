@@ -20,6 +20,8 @@ object KinevoMpvEngine {
     private var surfaceAttached = false
     private var currentHwdec = HWDEC_EMBED
     private var earcPassthrough = false
+    private val assTagRegex = Regex("\\{[^}]*\\}")
+    private val htmlTagRegex = Regex("<[^>]+>")
 
     fun installConfigIfNeeded(context: Context): File {
         val confDir = File(context.filesDir, "mpv").apply { mkdirs() }
@@ -50,6 +52,7 @@ object KinevoMpvEngine {
         MPVLib.setOptionString("cache", "yes")
         MPVLib.setOptionString("ao", "audiotrack,opensles")
         MPVLib.setOptionString("audio-spdif", "")
+        MPVLib.setOptionString("sub-visibility", "yes")
         MPVLib.setOptionString("sub-ass", "yes")
         MPVLib.setOptionString("sub-auto", "fuzzy")
         MPVLib.setOptionString("slang", "spa,es,eng")
@@ -139,7 +142,20 @@ object KinevoMpvEngine {
     fun addSubtitle(uri: String, select: Boolean = false) {
         if (!initialized) return
         val mode = if (select) "select" else "auto"
-        runCatching { MPVLib.command(arrayOf("sub-add", uri, mode)) }
+        runCatching {
+            MPVLib.setPropertyString("sub-visibility", "yes")
+            MPVLib.command(arrayOf("sub-add", uri, mode))
+        }
+    }
+
+    fun getActiveSubtitleText(): String {
+        if (!initialized) return ""
+        val raw = runCatching { MPVLib.getPropertyString("sub-text") }.getOrNull().orEmpty()
+        if (raw.isBlank()) return ""
+        return raw
+            .replace(assTagRegex, "")
+            .replace(htmlTagRegex, "")
+            .trim()
     }
 
     fun isFileLoaded(): Boolean {
@@ -238,7 +254,15 @@ object KinevoMpvEngine {
     }
 
     fun selectSubtitleTrack(id: Int?) {
-        if (initialized) MPVLib.setPropertyString("sid", id?.toString() ?: "no")
+        if (!initialized) return
+        runCatching {
+            if (id == null) {
+                MPVLib.setPropertyString("sid", "no")
+            } else {
+                MPVLib.setPropertyString("sub-visibility", "yes")
+                MPVLib.setPropertyString("sid", id.toString())
+            }
+        }
     }
 
     fun release() {

@@ -40,10 +40,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,7 +99,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var store: KinevoStore
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
-    private var appVersion by mutableStateOf("1.3.1")
+    private var appVersion by mutableStateOf("1.3.2")
     private var hasStorageAccess by mutableStateOf(true)
     private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
@@ -118,6 +122,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var playingProgressKey by mutableStateOf("")
     private var playingUri by mutableStateOf<String?>(null)
     private var pendingSubs by mutableStateOf<List<String>>(emptyList())
+    private var attachedSubUris by mutableStateOf<List<String>>(emptyList())
+    private var activeSubText by mutableStateOf("")
     private var pendingStartSec by mutableDoubleStateOf(0.0)
     private var playerTime by mutableDoubleStateOf(0.0)
     private var playerDuration by mutableDoubleStateOf(0.0)
@@ -149,8 +155,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         appVersion = runCatching {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.1"
-        }.getOrDefault("1.3.1")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.2"
+        }.getOrDefault("1.3.2")
 
         refreshStorageState()
         servers = store.loadServers()
@@ -267,6 +273,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                             KinevoMpvEngine.addSubtitle(subUri, select = idx == 0)
                         }
                         pendingSubs = emptyList()
+                        subTracks = KinevoMpvEngine.listTracks("sub")
                     }
                     ticks++
                     if (ticks % 5 == 0 && playingProgressKey.isNotBlank()) {
@@ -279,6 +286,16 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                     delay(1000L)
                 }
+            }
+
+            // En HW Embed (mediacodec_embed), libmpv no dibuja subtítulos en el Surface de hardware:
+            // extraemos el texto activo de sub-text y lo pintamos nítido encima con Compose.
+            LaunchedEffect(currentScreen, hwdecMode) {
+                while (currentScreen == TvScreen.PLAYER && hwdecMode == KinevoMpvEngine.HWDEC_EMBED) {
+                    activeSubText = KinevoMpvEngine.getActiveSubtitleText()
+                    delay(120L)
+                }
+                activeSubText = ""
             }
 
             LaunchedEffect(quickBarToken) {
@@ -433,6 +450,36 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                             }
                         }
                     )
+
+                    if (hwdecMode == KinevoMpvEngine.HWDEC_EMBED && activeSubText.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(
+                                    start = 56.dp,
+                                    end = 56.dp,
+                                    bottom = if (osdVisible || quickBarVisible) 148.dp else 44.dp
+                                )
+                                .background(Color(0xA6000000), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = activeSubText,
+                                color = Color.White,
+                                fontSize = 24.sp,
+                                lineHeight = 30.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                style = TextStyle(
+                                    shadow = Shadow(
+                                        color = Color.Black,
+                                        offset = Offset(1f, 2f),
+                                        blurRadius = 4f
+                                    )
+                                )
+                            )
+                        }
+                    }
 
                     if (!osdVisible && quickBarVisible) {
                         val quickPct = if (playerDuration > 0.0) (playerTime / playerDuration).toFloat().coerceIn(0f, 1f) else 0f
@@ -646,6 +693,28 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     }
 
                                     PlayerPanel.SUBS -> {
+                                        val selectedSub = subTracks.firstOrNull { it.selected }
+                                        val isBitmapSub = selectedSub != null && (
+                                            selectedSub.codec.contains("pgs", ignoreCase = true) ||
+                                                selectedSub.codec.contains("dvd", ignoreCase = true) ||
+                                                selectedSub.codec.contains("vob", ignoreCase = true) ||
+                                                selectedSub.codec.contains("dvb", ignoreCase = true)
+                                            )
+                                        val folderSubs = browserSiblings.filter { it.isSubtitle }
+
+                                        if (hwdecMode == KinevoMpvEngine.HWDEC_EMBED) {
+                                            Text(
+                                                text = if (isBitmapSub) {
+                                                    "Subtítulo de imagen (${selectedSub?.codec}): usa HW Copy o Software en Vídeo para verlo."
+                                                } else {
+                                                    "HW Embed activo: los subtítulos de texto (SRT/ASS/VTT) se muestran en pantalla automáticamente."
+                                                },
+                                                color = if (isBitmapSub) Color(0xFFFBBF24) else TextMuted,
+                                                fontSize = 12.sp
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                        }
+
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             TvActionButton(text = "-100 ms", onClick = {
                                                 subDelayMs -= 100
@@ -668,7 +737,12 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                                 TvCardRow(
                                                     title = "Desactivar subtítulos",
                                                     subtitle = "",
-                                                    onClick = { KinevoMpvEngine.selectSubtitleTrack(null); playerPanel = PlayerPanel.NONE }
+                                                    badge = if (selectedSub == null) "ACTIVA" else "",
+                                                    onClick = {
+                                                        KinevoMpvEngine.selectSubtitleTrack(null)
+                                                        activeSubText = ""
+                                                        playerPanel = PlayerPanel.NONE
+                                                    }
                                                 )
                                             }
                                             items(subTracks, key = { "sub-${it.id}" }) { t ->
@@ -677,8 +751,57 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                                     title = label,
                                                     subtitle = "${t.lang.ifBlank { "und" }} · ${t.codec}",
                                                     badge = if (t.selected) "ACTIVA" else "",
-                                                    onClick = { KinevoMpvEngine.selectSubtitleTrack(t.id); playerPanel = PlayerPanel.NONE }
+                                                    onClick = {
+                                                        KinevoMpvEngine.selectSubtitleTrack(t.id)
+                                                        subTracks = KinevoMpvEngine.listTracks("sub")
+                                                        playerPanel = PlayerPanel.NONE
+                                                    }
                                                 )
+                                            }
+                                            if (subTracks.isEmpty()) {
+                                                item {
+                                                    Text(
+                                                        "No se detectaron pistas de subtítulos integradas en este archivo.",
+                                                        color = TextMuted,
+                                                        fontSize = 13.sp
+                                                    )
+                                                }
+                                            }
+                                            if (folderSubs.isNotEmpty()) {
+                                                item {
+                                                    Spacer(Modifier.height(6.dp))
+                                                    Text(
+                                                        "Archivos de subtítulos en esta carpeta",
+                                                        color = AmberCinema,
+                                                        fontSize = 12.sp,
+                                                        fontFamily = FontFamily.Monospace
+                                                    )
+                                                }
+                                                items(folderSubs, key = { "fsub-${it.path}" }) { sub ->
+                                                    TvCardRow(
+                                                        title = sub.name,
+                                                        subtitle = "Cargar subtítulo externo",
+                                                        onClick = {
+                                                            val src = activeSource
+                                                            val subUri = when (src?.protocol) {
+                                                                SourceProtocol.USB -> sub.path
+                                                                SourceProtocol.SMB -> src.server?.let { srv ->
+                                                                    LocalRangeProxy.register(SmbBrowserClient.createStreamSource(srv, sub))
+                                                                }
+                                                                SourceProtocol.NFS -> src.server?.let { srv ->
+                                                                    LocalRangeProxy.register(NfsBrowserClient.createStreamSource(srv, sub))
+                                                                }
+                                                                null -> null
+                                                            }
+                                                            if (subUri != null) {
+                                                                KinevoMpvEngine.addSubtitle(subUri, select = true)
+                                                                attachedSubUris = (attachedSubUris + subUri).distinct()
+                                                                subTracks = KinevoMpvEngine.listTracks("sub")
+                                                                playerPanel = PlayerPanel.NONE
+                                                            }
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -803,6 +926,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         playingProgressKey = progressKey
         playingUri = uri
         pendingSubs = subUris
+        attachedSubUris = subUris
+        activeSubText = ""
         pendingStartSec = startAt
         playerTime = startAt
         playerDuration = 0.0
@@ -821,11 +946,13 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun switchDecoderMode(mode: String) {
         val currentPos = KinevoMpvEngine.getTimePos()
         hwdecMode = mode
+        activeSubText = ""
         KinevoMpvEngine.setDecoderMode(mode)
         playerPanel = PlayerPanel.NONE
         touchOsd()
         if (playingUri != null) {
             pendingStartSec = currentPos
+            pendingSubs = attachedSubUris
             loadCurrentIntoMpv()
         }
     }
@@ -844,6 +971,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         playerPanel = PlayerPanel.NONE
         playingUri = null
         pendingSubs = emptyList()
+        attachedSubUris = emptyList()
+        activeSubText = ""
         playerDiag = ""
         playerError = null
         currentScreen = if (activeSource != null) TvScreen.BROWSER else TvScreen.HOME

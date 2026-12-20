@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Etiqueta del Release (ej. v1.3.1). Déjalo vacío para usar la versión de Gradle.'
+        description: 'Etiqueta del Release (ej. v1.3.2). Déjalo vacío para usar la versión de Gradle.'
         required: false
         type: string
         default: ''
@@ -41,7 +41,7 @@ jobs:
         working-directory: .
         run: |
           APP_VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' android-tv/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')"
-          APP_VERSION="${APP_VERSION:-1.3.1}"
+          APP_VERSION="${APP_VERSION:-1.3.2}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version_tag }}" ]]; then
             TAG="${{ inputs.version_tag }}"
             RELEASE_NAME="Kinevo Android TV ${TAG}"
@@ -154,13 +154,13 @@ jobs:
           body: |
             ## Kinevo v${{ steps.meta.outputs.app_version }} para Android TV (TCL C725)
 
-            **Corrección de bloqueo SMB al saltar en NAS (Samba) + HW Embed predeterminado + barra rápida.** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
+            **Subtítulos visibles en HW Embed (`mediacodec_embed`) + selector de subtítulos de carpeta.** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
 
             ### Novedades v${{ steps.meta.outputs.app_version }}
-            - **Bloqueo SMB resuelto (`0xc0000054`):** un único manejador de solo lectura (`FILE_READ_DATA`) compartido por película con lecturas posicionales serializadas de 128 KB, evitando colisiones al adelantar o retroceder archivos grandes en NAS Samba.
-            - **Reintentos y recuperación automática:** ante bloqueos temporales o desconexiones SMB, reintenta (`120 → 250 → 500 → 900 ms`) con reapertura/reconexión limpia; el proxy HTTP local valida el primer bloque antes de responder `206` (devolviendo `503` si persiste) y borra el aviso cuando la reproducción se recupera.
-            - **Reconexión HTTP reforzada:** `reconnect_on_http_error=5xx` en `mpv.conf` para evitar pantallas congeladas o en negro.
-            - **Incluye todo lo de v1.3.0:** `HW Embed (mediacodec_embed)` predeterminado, foco corregido en el diálogo **Reanudar**, flechas **±10 s** con mini barra y barra rápida **±5 min** con aceleración progresiva.
+            - **Subtítulos funcionando en HW Embed:** como `vo=mediacodec_embed` no dibuja subtítulos en el `Surface` de hardware, Kinevo lee `sub-text` en tiempo real y los muestra nítidos en pantalla respetando pista elegida, desactivado y sincronización (`±100 ms`).
+            - **Subtítulos externos desde el panel:** permite cargar cualquier archivo `.srt`, `.ass`, `.ssa` o `.vtt` de la misma carpeta aunque no tenga el nombre exacto del vídeo, y los conserva al cambiar de modo de vídeo.
+            - **Aviso para subtítulos de imagen (PGS/DVD):** indica en el panel **Subtítulos** si la pista requiere **HW Copy** o **Software**.
+            - **Incluye todo lo de v1.3.1:** manejador SMB único con reintentos, proxy HTTP local de 128 KB con validación del primer bloque, foco corregido en **Reanudar**, flechas **±10 s** y barra rápida **±5 min**.
 
             ### Perfil incluido
             - **Aceleración HW:** `mediacodec` + `mediacodec_embed` (ajustable en vivo desde **Vídeo**)
