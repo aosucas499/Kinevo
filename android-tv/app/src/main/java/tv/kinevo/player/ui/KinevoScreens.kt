@@ -1,7 +1,9 @@
 package tv.kinevo.player.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -53,6 +56,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -1161,9 +1167,36 @@ private fun EditMetadataDialog(
         mutableStateOf(currentMeta?.title?.ifBlank { parsedInitial.title } ?: parsedInitial.title)
     }
     val searchBtnFocus = remember { FocusRequester() }
+    val firstResultFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val view = LocalView.current
+
+    fun hideSoftKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        runCatching {
+            val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(view.windowToken, 0)
+        }
+    }
+
+    fun triggerSearch() {
+        hideSoftKeyboard()
+        onSearch(query)
+    }
+
     LaunchedEffect(entry.path) {
         delay(60L)
         runCatching { searchBtnFocus.requestFocus() }
+    }
+
+    LaunchedEffect(searching, candidates) {
+        if (!searching && candidates.isNotEmpty()) {
+            hideSoftKeyboard()
+            delay(80L)
+            runCatching { firstResultFocus.requestFocus() }
+        }
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -1177,7 +1210,10 @@ private fun EditMetadataDialog(
     )
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            hideSoftKeyboard()
+            onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -1217,14 +1253,33 @@ private fun EditMetadataDialog(
                         singleLine = true,
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { onSearch(query) }),
-                        modifier = Modifier.weight(1f)
+                        keyboardActions = KeyboardActions(
+                            onSearch = { triggerSearch() },
+                            onDone = { triggerSearch() }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                                    ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                                ) {
+                                    hideSoftKeyboard()
+                                    if (candidates.isNotEmpty()) {
+                                        runCatching { firstResultFocus.requestFocus() }
+                                    } else {
+                                        runCatching { searchBtnFocus.requestFocus() }
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                     )
                     TvActionButton(
                         text = if (searching) "Buscando…" else "Buscar",
                         primary = true,
                         modifier = Modifier.focusRequester(searchBtnFocus),
-                        onClick = { onSearch(query) }
+                        onClick = { triggerSearch() }
                     )
                 }
 
@@ -1265,7 +1320,10 @@ private fun EditMetadataDialog(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 290.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(candidates, key = { "${it.kind}-${it.title}-${it.year}-${it.posterUrl}" }) { cand ->
+                        itemsIndexed(
+                            items = candidates,
+                            key = { index, it -> "${index}-${it.externalId}-${it.kind}-${it.title}-${it.year}" }
+                        ) { index, cand ->
                             var previewBmp by remember(cand.posterUrl) { mutableStateOf<Bitmap?>(null) }
                             var rowFocused by remember { mutableStateOf(false) }
                             LaunchedEffect(cand.posterUrl) {
@@ -1281,11 +1339,14 @@ private fun EditMetadataDialog(
                             }.joinToString(" · ")
 
                             Surface(
+                                onClick = {
+                                    hideSoftKeyboard()
+                                    onPickCandidate(cand)
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onFocusChanged { rowFocused = it.isFocused }
-                                    .focusable()
-                                    .clickable { onPickCandidate(cand) },
+                                    .then(if (index == 0) Modifier.focusRequester(firstResultFocus) else Modifier)
+                                    .onFocusChanged { rowFocused = it.isFocused },
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (rowFocused) Color(0xFF1A1D26) else SurfaceElevated,
                                 border = if (rowFocused) BorderStroke(2.dp, AmberCinema) else BorderStroke(1.dp, BorderSubtle)
@@ -1390,6 +1451,8 @@ fun BrowserScreen(
     editSearching: Boolean,
     editSearched: Boolean,
     editSearchError: String?,
+    shuffleScanning: Boolean,
+    shuffleMessage: String?,
     onToggleVideoOnly: () -> Unit,
     onToggleListView: () -> Unit,
     onShuffleFolder: () -> Unit,
@@ -1408,6 +1471,7 @@ fun BrowserScreen(
     var focusedEntry by remember(currentPath, videoOnly, listView) { mutableStateOf<BrowserEntry?>(null) }
     val activePreview = focusedEntry?.takeIf { e -> entries.any { it.path == e.path } } ?: entries.firstOrNull()
     val hasVideosInFolder = entries.any { it.isVideo }
+    val canShuffleScope = allSiblings.any { it.isVideo || it.isDirectory }
 
     Box(
         modifier = Modifier
@@ -1437,11 +1501,11 @@ fun BrowserScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (hasVideosInFolder) {
+                    if (canShuffleScope) {
                         TvActionButton(
-                            text = "Aleatorio",
-                            primary = true,
-                            onClick = onShuffleFolder
+                            text = if (shuffleScanning) "Buscando…" else "Aleatorio",
+                            primary = !shuffleScanning,
+                            onClick = { if (!shuffleScanning) onShuffleFolder() }
                         )
                     }
                     if (activePreview != null && activePreview.isVideo) {
@@ -1475,7 +1539,15 @@ fun BrowserScreen(
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                if (activePreview == null) {
+                if (!shuffleMessage.isNullOrBlank()) {
+                    Text(
+                        text = shuffleMessage,
+                        color = AmberCinema,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else if (activePreview == null) {
                     Text(
                         text = if (loading) "Leyendo carpeta en directo…" else "Selecciona un vídeo para ver su ficha.",
                         color = TextMuted,

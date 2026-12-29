@@ -12,8 +12,8 @@ android {
         applicationId = "tv.kinevo.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.6.0"
+        versionCode = 12
+        versionName = "1.6.2"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")

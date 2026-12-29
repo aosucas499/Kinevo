@@ -6,7 +6,11 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 
 ---
 
-## Qué incluye esta versión (v1.6.0)
+## Qué incluye esta versión (v1.6.2)
+
+- **Aleatorio continuo y recursivo:** funciona aunque la carpeta solo tenga subcarpetas (ej. temporadas de una serie), detecta el final de cada vídeo (`eof-reached` / `idle-active`), carga subtítulos de la carpeta de cada episodio y vuelve a mezclar continuamente al terminar la cola sin repetir el vídeo recién reproducido.
+
+- **Teclado y mando corregidos en «Corregir»:** al pulsar **Buscar** (o flecha **Abajo** en el campo de título), el teclado de Android TV se oculta automáticamente y el foco salta al primer resultado para elegirlo con **OK**.
 
 - **Portadas e info 100 % gratuitas sin clave API:** no necesitas registrarte en ningún servicio ni pegar claves; Kinevo prioriza tus archivos locales `.nfo` y pósters (**Jellyfin / Kodi / TinyMediaManager**) en USB, SMB y NFS.
 - **Búsqueda gratuita con prioridad en español:** si falta el `.nfo` o el póster local, busca automáticamente en **Cinemeta**, **IMDb Suggestion** y **Wikipedia ES** (sinopsis en español con respaldo en inglés si no existe artículo en español), con **TVmaze** como respaldo para series.
@@ -22,7 +26,7 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 - **Corrección de bloqueo SMB al saltar en NAS (`0xc0000054`):** reutiliza un único manejador de solo lectura por vídeo con lecturas serializadas de 128 KB, reintentos con reconexión automática, respuesta HTTP `503` segura si el bloqueo persiste y limpieza automática del aviso al recuperarse.
 - **HW Embed (`mediacodec_embed`) predeterminado:** calibrado para reproducción directa en TCL C725, manteniendo **HW Copy** y **Software (CPU)** disponibles desde el botón **Vídeo**.
 - **Diálogo Reanudar con foco aislado:** al elegir un vídeo empezado, el mando selecciona directamente **Reanudar**, **Empezar de cero** o **Cancelar** sin mover la lista de atrás.
-- **Versión visible en pantalla:** en la esquina superior izquierda verás **`v1.6.0 · Explorador interno`** para confirmar al instante que tienes instalada la compilación correcta.
+- **Versión visible en pantalla:** en la esquina superior izquierda verás **`v1.6.2 · Explorador interno`** para confirmar al instante que tienes instalada la compilación correcta.
 - **Streaming real sin copia (`127.0.0.1` HTTP Range):** proxy local de 128 KB con acceso aleatorio real por *offset* en **NFSv3**, manejador compartido en **SMBv2/v3** y soporte de tamaño desconocido.
 - **Audio PCM universal + toggle eARC:** suena en cualquier TV/barra por defecto y permite activar *passthrough* **HDMI eARC** desde el panel **Audio**.
 
@@ -31,10 +35,10 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 ## Descargar la APK lista para instalar
 
 1. Entra en la pestaña **Releases** de este repositorio en GitHub.
-2. Descarga el archivo `Kinevo-v1.6.0-android-tv-*.apk` más reciente.
+2. Descarga el archivo `Kinevo-v1.6.2-android-tv-*.apk` más reciente.
 3. Si deseas comprobar su integridad, verifica su firma con `SHA256SUMS.txt`.
 
-> Si al pulsar en tu TV todavía aparece un selector de exploradores externos, estás ejecutando una versión antigua. Desinstálala e instala la nueva **v1.6.0** desde **Releases**.
+> Si al pulsar en tu TV todavía aparece un selector de exploradores externos, estás ejecutando una versión antigua. Desinstálala e instala la nueva **v1.6.2** desde **Releases**.
 
 > La APK se compila **automáticamente** en GitHub Actions (`.github/workflows/build-apk.yml`) a partir de `android-tv/`, descargando `libmpv 0.4.1`, `smbj` y `nfs-client` desde **Maven Central** sin pasos manuales.
 
@@ -88,6 +92,6 @@ Al abrir Kinevo en Android TV 11 verás el botón **Conceder permiso** si aún n
 ## Generación automática en Releases
 
 `.github/workflows/build-apk.yml` se ejecuta automáticamente en cada:
-- **Push a `main`** → actualiza el Release **`v1.6.0`** con el número de versión leído de `android-tv/app/build.gradle.kts`.
-- **Etiqueta de versión** (`git tag v1.6.0 && git push origin v1.6.0`) → publica un Release oficial con esa etiqueta.
+- **Push a `main`** → actualiza el Release **`v1.6.2`** con el número de versión leído de `android-tv/app/build.gradle.kts`.
+- **Etiqueta de versión** (`git tag v1.6.2 && git push origin v1.6.2`) → publica un Release oficial con esa etiqueta.
 - **Ejecución manual** desde **Actions → Generar APK Android TV y publicar Release**.

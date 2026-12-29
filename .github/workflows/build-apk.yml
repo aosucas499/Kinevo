@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Etiqueta del Release (ej. v1.6.0). Déjalo vacío para usar la versión de Gradle.'
+        description: 'Etiqueta del Release (ej. v1.6.2). Déjalo vacío para usar la versión de Gradle.'
         required: false
         type: string
         default: ''
@@ -41,7 +41,7 @@ jobs:
         working-directory: .
         run: |
           APP_VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' android-tv/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')"
-          APP_VERSION="${APP_VERSION:-1.6.0}"
+          APP_VERSION="${APP_VERSION:-1.6.2}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version_tag }}" ]]; then
             TAG="${{ inputs.version_tag }}"
             RELEASE_NAME="Kinevo Android TV ${TAG}"
@@ -157,6 +157,8 @@ jobs:
             **Portadas e información 100 % gratuitas sin clave API: lectura local `.nfo`/pósters (Jellyfin/Kodi) + `Cinemeta`, `IMDb` y `Wikipedia ES` (respaldo en inglés).** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
 
             ### Novedades v${{ steps.meta.outputs.app_version }}
+            - **Aleatorio continuo y recursivo:** el botón **Aleatorio** ahora también aparece en carpetas que solo contienen subcarpetas (por ejemplo, una serie dividida por temporadas), busca vídeos en su interior, mantiene subtítulos de cada carpeta y al terminar cada vídeo o ciclo vuelve a mezclar de forma continua sin repetir el último.
+            - **Corrección de teclado y selección en «Corregir»:** cierra el teclado virtual de Android TV al pulsar **Buscar** (o la tecla *Buscar* / flecha *Abajo*), mueve automáticamente el foco al primer resultado con borde ámbar y convierte cada fila en un único elemento seleccionable con **OK**.
             - **Sin claves API ni registro:** elimina el requisito de clave TMDB y lee primero archivos locales `.nfo` y pósters (`poster.jpg`, `folder.jpg`, `cover.jpg` o `<nombre>.jpg`) junto a cada vídeo en USB, SMB y NFS.
             - **Búsqueda gratuita inteligente:** cuando faltan archivos locales, consulta automáticamente **Cinemeta**, **IMDb Suggestion** y **Wikipedia ES** (priorizando sinopsis en español con respaldo en inglés si falta artículo en español), más **TVmaze** como último respaldo para series.
             - **Conservación de fichas manuales:** reemplaza únicamente las fichas automáticas antiguas y mantiene intactas todas las correcciones manuales fijadas por el usuario (`manualOverride = true`).

@@ -100,13 +100,18 @@ private data class ActiveSource(
     val server: NetworkServer? = null
 )
 
+private data class ShuffleItem(
+    val entry: BrowserEntry,
+    val siblings: List<BrowserEntry>
+)
+
 class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private lateinit var store: KinevoStore
     private lateinit var metadataRepo: MediaMetadataRepository
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
-    private var appVersion by mutableStateOf("1.6.0")
+    private var appVersion by mutableStateOf("1.6.2")
     private var hasStorageAccess by mutableStateOf(true)
     private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
@@ -136,9 +141,12 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var editSearched by mutableStateOf(false)
     private var editSearchError by mutableStateOf<String?>(null)
 
-    private var shuffleQueue by mutableStateOf<List<BrowserEntry>>(emptyList())
+    private var shuffleQueue by mutableStateOf<List<ShuffleItem>>(emptyList())
     private var shuffleIndex by mutableIntStateOf(0)
     private var shuffleSource by mutableStateOf<ActiveSource?>(null)
+    private var shuffleScanning by mutableStateOf(false)
+    private var shuffleMessage by mutableStateOf<String?>(null)
+    private var activePlaybackSiblings by mutableStateOf<List<BrowserEntry>>(emptyList())
     private var hasSeenVideoLoaded by mutableStateOf(false)
 
     private var playingTitle by mutableStateOf("")
@@ -180,8 +188,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         appVersion = runCatching {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.0"
-        }.getOrDefault("1.6.0")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.2"
+        }.getOrDefault("1.6.2")
 
         refreshStorageState()
         servers = store.loadServers()
@@ -211,6 +219,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 currentScreen = TvScreen.BROWSER
                 browserLoading = true
                 browserError = null
+                shuffleMessage = null
                 browserSiblings = emptyList()
                 store.saveLastPath(source.id, path)
 
@@ -249,14 +258,16 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 source: ActiveSource,
                 entry: BrowserEntry,
                 startAt: Double,
-                keepShuffle: Boolean = false
+                keepShuffle: Boolean = false,
+                folderSiblings: List<BrowserEntry> = browserSiblings
             ) {
                 if (!keepShuffle) {
                     shuffleQueue = emptyList()
                     shuffleIndex = 0
                     shuffleSource = null
                 }
-                val matchingSubs = MediaFormats.findMatchingSubtitles(entry.name, browserSiblings)
+                activePlaybackSiblings = folderSiblings
+                val matchingSubs = MediaFormats.findMatchingSubtitles(entry.name, folderSiblings)
                 val progressKey = "${source.id}:${entry.path}"
                 LocalRangeProxy.clearAll()
 
@@ -300,27 +311,93 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
             fun startShuffleFolder() {
                 val active = activeSource ?: return
-                val videos = browserSiblings.filter { it.isVideo }
-                if (videos.isEmpty()) return
-                val shuffled = videos.shuffled()
-                shuffleSource = active
-                shuffleQueue = shuffled
-                shuffleIndex = 0
-                openVideoEntry(active, shuffled.first(), 0.0, keepShuffle = true)
+                if (shuffleScanning) return
+                val snapshotPath = currentPath
+                val snapshotSiblings = browserSiblings
+                val hasSubdirs = snapshotSiblings.any { it.isDirectory }
+                shuffleMessage = null
+
+                if (!hasSubdirs) {
+                    val directVideos = snapshotSiblings
+                        .filter { it.isVideo }
+                        .map { ShuffleItem(entry = it, siblings = snapshotSiblings) }
+                    if (directVideos.isEmpty()) {
+                        shuffleMessage = "No se encontraron vídeos en esta carpeta."
+                        return
+                    }
+                    val shuffled = directVideos.shuffled()
+                    shuffleSource = active
+                    shuffleQueue = shuffled
+                    shuffleIndex = 0
+                    openVideoEntry(
+                        source = active,
+                        entry = shuffled.first().entry,
+                        startAt = 0.0,
+                        keepShuffle = true,
+                        folderSiblings = shuffled.first().siblings
+                    )
+                    return
+                }
+
+                shuffleScanning = true
+                shuffleMessage = "Buscando vídeos en esta carpeta y sus subcarpetas…"
+                scope.launch {
+                    val collected = withContext(Dispatchers.IO) {
+                        collectVideosRecursively(active, snapshotPath, snapshotSiblings)
+                    }
+                    shuffleScanning = false
+                    if (collected.isEmpty()) {
+                        shuffleMessage = "No se encontraron vídeos en esta carpeta ni en sus subcarpetas."
+                        return@launch
+                    }
+                    shuffleMessage = null
+                    val shuffled = collected.shuffled()
+                    shuffleSource = active
+                    shuffleQueue = shuffled
+                    shuffleIndex = 0
+                    openVideoEntry(
+                        source = active,
+                        entry = shuffled.first().entry,
+                        startAt = 0.0,
+                        keepShuffle = true,
+                        folderSiblings = shuffled.first().siblings
+                    )
+                }
             }
 
             fun playNextInShuffle() {
                 val src = shuffleSource ?: activeSource ?: return
+                if (shuffleQueue.isEmpty()) {
+                    exitPlayer()
+                    return
+                }
+                if (playingProgressKey.isNotBlank()) {
+                    store.saveProgress(playingProgressKey, KinevoMpvEngine.getTimePos(), KinevoMpvEngine.getDuration())
+                }
+                val lastPlayedPath = shuffleQueue.getOrNull(shuffleIndex)?.entry?.path
                 val nextIdx = shuffleIndex + 1
                 if (nextIdx in shuffleQueue.indices) {
-                    if (playingProgressKey.isNotBlank()) {
-                        store.saveProgress(playingProgressKey, KinevoMpvEngine.getTimePos(), KinevoMpvEngine.getDuration())
-                    }
                     shuffleIndex = nextIdx
-                    openVideoEntry(src, shuffleQueue[nextIdx], 0.0, keepShuffle = true)
                 } else {
-                    exitPlayer()
+                    // Reproducción continua: volver a mezclar sin repetir el vídeo recién terminado
+                    val nextCycle = shuffleQueue.shuffled().toMutableList()
+                    if (nextCycle.size >= 2 && nextCycle.first().entry.path == lastPlayedPath) {
+                        val swapWith = (1 until nextCycle.size).random()
+                        val first = nextCycle[0]
+                        nextCycle[0] = nextCycle[swapWith]
+                        nextCycle[swapWith] = first
+                    }
+                    shuffleQueue = nextCycle
+                    shuffleIndex = 0
                 }
+                val nextItem = shuffleQueue[shuffleIndex]
+                openVideoEntry(
+                    source = src,
+                    entry = nextItem.entry,
+                    startAt = 0.0,
+                    keepShuffle = true,
+                    folderSiblings = nextItem.siblings
+                )
             }
 
             fun syncCurrentFolderCovers(mapSnapshot: Map<String, MediaMetadata>) {
@@ -643,6 +720,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         editSearching = editSearching,
                         editSearched = editSearched,
                         editSearchError = editSearchError,
+                        shuffleScanning = shuffleScanning,
+                        shuffleMessage = shuffleMessage,
                         onToggleVideoOnly = {
                             val next = !videoOnlyFilter
                             videoOnlyFilter = next
@@ -815,7 +894,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     val statusParts = buildList {
                                         add(playingSourceLabel)
                                         if (shuffleQueue.isNotEmpty()) {
-                                            add("Aleatorio · ${shuffleIndex + 1} / ${shuffleQueue.size}")
+                                            add("Aleatorio · ${shuffleIndex + 1} / ${shuffleQueue.size} · continuo")
                                         }
                                         if (playerDiag.isNotBlank()) add(playerDiag)
                                     }
@@ -982,7 +1061,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                                 selectedSub.codec.contains("vob", ignoreCase = true) ||
                                                 selectedSub.codec.contains("dvb", ignoreCase = true)
                                             )
-                                        val folderSubs = browserSiblings.filter { it.isSubtitle }
+                                        val folderSubs = activePlaybackSiblings.filter { it.isSubtitle }
 
                                         if (hwdecMode == KinevoMpvEngine.HWDEC_EMBED) {
                                             Text(
@@ -1064,7 +1143,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                                         title = sub.name,
                                                         subtitle = "Cargar subtítulo externo",
                                                         onClick = {
-                                                            val src = activeSource
+                                                            val src = shuffleSource ?: activeSource
                                                             val subUri = when (src?.protocol) {
                                                                 SourceProtocol.USB -> sub.path
                                                                 SourceProtocol.SMB -> src.server?.let { srv ->
@@ -1261,6 +1340,9 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         shuffleQueue = emptyList()
         shuffleIndex = 0
         shuffleSource = null
+        shuffleScanning = false
+        shuffleMessage = null
+        activePlaybackSiblings = emptyList()
         hasSeenVideoLoaded = false
         currentScreen = if (activeSource != null) TvScreen.BROWSER else TvScreen.HOME
     }
@@ -1445,6 +1527,52 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             out.write(buf, 0, read)
         }
         return if (total == 0) null else out.toByteArray()
+    }
+
+    private fun collectVideosRecursively(
+        source: ActiveSource,
+        startPath: String,
+        initialSiblings: List<BrowserEntry>
+    ): List<ShuffleItem> {
+        val maxDepth = 6
+        val maxDirs = 60
+        val maxVideos = 500
+        val skipNames = setOf("@eadir", "\$recycle.bin", "system volume information", ".trash", ".thumbnails")
+
+        val results = mutableListOf<ShuffleItem>()
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<Pair<String, Int>>()
+        queue.addLast(startPath to 0)
+        visited.add(startPath)
+
+        var dirsScanned = 0
+        while (queue.isNotEmpty() && dirsScanned < maxDirs && results.size < maxVideos) {
+            val (dirPath, depth) = queue.removeFirst()
+            val entries = if (depth == 0 && dirPath == startPath) {
+                initialSiblings
+            } else {
+                runCatching {
+                    when (source.protocol) {
+                        SourceProtocol.USB -> UsbBrowserClient.listDirectory(dirPath)
+                        SourceProtocol.SMB -> source.server?.let { SmbBrowserClient.listDirectory(it, dirPath) }.orEmpty()
+                        SourceProtocol.NFS -> source.server?.let { NfsBrowserClient.listDirectory(it, dirPath) }.orEmpty()
+                    }
+                }.getOrDefault(emptyList())
+            }
+            dirsScanned++
+
+            entries.forEach { entry ->
+                if (entry.isVideo && results.size < maxVideos) {
+                    results.add(ShuffleItem(entry = entry, siblings = entries))
+                } else if (entry.isDirectory && depth < maxDepth) {
+                    val lower = entry.name.trim().lowercase()
+                    if (!lower.startsWith(".") && lower !in skipNames && visited.add(entry.path)) {
+                        queue.addLast(entry.path to (depth + 1))
+                    }
+                }
+            }
+        }
+        return results
     }
 
     override fun onDestroy() {

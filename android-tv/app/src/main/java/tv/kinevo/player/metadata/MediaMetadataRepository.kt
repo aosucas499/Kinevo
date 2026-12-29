@@ -1067,7 +1067,7 @@ class MediaMetadataRepository(context: Context) {
     }
 
     companion object {
-        private const val USER_AGENT = "KinevoTV/1.6.0 (Android TV video player)"
+        private const val USER_AGENT = "KinevoTV/1.6.2 (Android TV video player)"
         private const val NEGATIVE_TTL_MS = 24L * 60L * 60L * 1000L
         private val CURRENT_SOURCES = setOf("Local", "Cinemeta", "IMDb")
         private val MEDIA_KEYWORDS_ES = listOf(
