@@ -113,6 +113,12 @@ class KinevoStore(context: Context) {
         prefs.edit().putBoolean(KEY_VIDEO_ONLY, enabled).apply()
     }
 
+    fun isListViewMode(): Boolean = prefs.getBoolean(KEY_LIST_VIEW, false)
+
+    fun setListViewMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIST_VIEW, enabled).apply()
+    }
+
     fun isAutoFetchMetadata(): Boolean = prefs.getBoolean(KEY_AUTO_FETCH_META, true)
 
     fun setAutoFetchMetadata(enabled: Boolean) {
@@ -128,6 +134,7 @@ class KinevoStore(context: Context) {
     companion object {
         private const val KEY_SERVERS = "favorite_servers_json"
         private const val KEY_VIDEO_ONLY = "browser_video_only"
+        private const val KEY_LIST_VIEW = "browser_list_view"
         private const val KEY_AUTO_FETCH_META = "meta_auto_fetch"
         private const val KEY_TMDB_API = "meta_tmdb_api_key"
     }

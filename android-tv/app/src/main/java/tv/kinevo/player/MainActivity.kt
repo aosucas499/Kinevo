@@ -103,16 +103,18 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var metadataRepo: MediaMetadataRepository
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
-    private var appVersion by mutableStateOf("1.4.0")
+    private var appVersion by mutableStateOf("1.5.0")
     private var hasStorageAccess by mutableStateOf(true)
     private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
     private var servers by mutableStateOf<List<NetworkServer>>(emptyList())
     private var videoOnlyFilter by mutableStateOf(false)
+    private var listViewMode by mutableStateOf(false)
     private var autoFetchMetadata by mutableStateOf(true)
     private var tmdbApiKey by mutableStateOf("")
     private var cacheSummary by mutableStateOf("")
     private var metadataMap by mutableStateOf<Map<String, MediaMetadata>>(emptyMap())
+    private var folderCoversVersion by mutableIntStateOf(0)
 
     private var scannerRunning by mutableStateOf(false)
     private var discoveredHosts by mutableStateOf<List<DiscoveredHost>>(emptyList())
@@ -125,6 +127,16 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var browserError by mutableStateOf<String?>(null)
     private var browserSiblings by mutableStateOf<List<BrowserEntry>>(emptyList())
     private var resumeCandidate by mutableStateOf<Pair<BrowserEntry, PlaybackProgress>?>(null)
+
+    private var editTargetEntry by mutableStateOf<BrowserEntry?>(null)
+    private var editCandidates by mutableStateOf<List<MediaMetadata>>(emptyList())
+    private var editSearching by mutableStateOf(false)
+    private var editSearched by mutableStateOf(false)
+
+    private var shuffleQueue by mutableStateOf<List<BrowserEntry>>(emptyList())
+    private var shuffleIndex by mutableIntStateOf(0)
+    private var shuffleSource by mutableStateOf<ActiveSource?>(null)
+    private var hasSeenVideoLoaded by mutableStateOf(false)
 
     private var playingTitle by mutableStateOf("")
     private var playingSourceLabel by mutableStateOf("")
@@ -165,12 +177,13 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         appVersion = runCatching {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.0"
-        }.getOrDefault("1.4.0")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.5.0"
+        }.getOrDefault("1.5.0")
 
         refreshStorageState()
         servers = store.loadServers()
         videoOnlyFilter = store.isVideoOnlyFilter()
+        listViewMode = store.isListViewMode()
         autoFetchMetadata = store.isAutoFetchMetadata()
         tmdbApiKey = store.getTmdbApiKey()
         cacheSummary = metadataRepo.cacheSizeSummary()
@@ -230,7 +243,17 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
             navigateUpAction = { navigateUpInBrowser() }
 
-            fun openVideoEntry(source: ActiveSource, entry: BrowserEntry, startAt: Double) {
+            fun openVideoEntry(
+                source: ActiveSource,
+                entry: BrowserEntry,
+                startAt: Double,
+                keepShuffle: Boolean = false
+            ) {
+                if (!keepShuffle) {
+                    shuffleQueue = emptyList()
+                    shuffleIndex = 0
+                    shuffleSource = null
+                }
                 val matchingSubs = MediaFormats.findMatchingSubtitles(entry.name, browserSiblings)
                 val progressKey = "${source.id}:${entry.path}"
                 LocalRangeProxy.clearAll()
@@ -273,7 +296,107 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 )
             }
 
-            // Sondeo ligero de tiempo, carga diferida de subtítulos y diagnóstico
+            fun startShuffleFolder() {
+                val active = activeSource ?: return
+                val videos = browserSiblings.filter { it.isVideo }
+                if (videos.isEmpty()) return
+                val shuffled = videos.shuffled()
+                shuffleSource = active
+                shuffleQueue = shuffled
+                shuffleIndex = 0
+                openVideoEntry(active, shuffled.first(), 0.0, keepShuffle = true)
+            }
+
+            fun playNextInShuffle() {
+                val src = shuffleSource ?: activeSource ?: return
+                val nextIdx = shuffleIndex + 1
+                if (nextIdx in shuffleQueue.indices) {
+                    if (playingProgressKey.isNotBlank()) {
+                        store.saveProgress(playingProgressKey, KinevoMpvEngine.getTimePos(), KinevoMpvEngine.getDuration())
+                    }
+                    shuffleIndex = nextIdx
+                    openVideoEntry(src, shuffleQueue[nextIdx], 0.0, keepShuffle = true)
+                } else {
+                    exitPlayer()
+                }
+            }
+
+            fun syncCurrentFolderCovers(mapSnapshot: Map<String, MediaMetadata>) {
+                val src = activeSource ?: return
+                val posterPaths = browserSiblings
+                    .filter { it.isVideo }
+                    .mapNotNull { entry -> mapSnapshot[entry.path]?.posterPath?.takeIf { it.isNotBlank() } }
+                if (posterPaths.isNotEmpty()) {
+                    metadataRepo.recordFolderCovers(src.id, currentPath, posterPaths)
+                    folderCoversVersion++
+                }
+            }
+
+            fun dismissMetadataEditor() {
+                editTargetEntry = null
+                editCandidates = emptyList()
+                editSearching = false
+                editSearched = false
+            }
+
+            fun openMetadataEditor(entry: BrowserEntry) {
+                editTargetEntry = entry
+                editCandidates = emptyList()
+                editSearching = false
+                editSearched = false
+            }
+
+            fun searchMetadataCandidates(query: String) {
+                val trimmed = query.trim()
+                if (trimmed.length < 2) return
+                editSearching = true
+                editSearched = true
+                scope.launch {
+                    val found = metadataRepo.searchCandidates(trimmed, tmdbApiKey)
+                    editCandidates = found
+                    editSearching = false
+                }
+            }
+
+            fun applyManualMetadata(candidate: MediaMetadata) {
+                val target = editTargetEntry ?: return
+                scope.launch {
+                    val saved = metadataRepo.applyManualOverride(target.name, candidate)
+                    val updatedMap = metadataMap + (target.path to saved)
+                    metadataMap = updatedMap
+                    syncCurrentFolderCovers(updatedMap)
+                    folderCoversVersion++
+                    cacheSummary = metadataRepo.cacheSizeSummary()
+                    dismissMetadataEditor()
+                }
+            }
+
+            fun resetManualMetadata() {
+                val target = editTargetEntry ?: return
+                metadataRepo.clearManualOverride(target.name)
+                val cachedAuto = metadataRepo.getCached(target.name)
+                val updatedMap = if (cachedAuto != null) {
+                    metadataMap + (target.path to cachedAuto)
+                } else {
+                    metadataMap - target.path
+                }
+                metadataMap = updatedMap
+                folderCoversVersion++
+                cacheSummary = metadataRepo.cacheSizeSummary()
+                dismissMetadataEditor()
+                if (autoFetchMetadata) {
+                    scope.launch {
+                        val fetched = metadataRepo.fetchMetadataForFile(target.name, tmdbApiKey)
+                        if (fetched != null) {
+                            val nextMap = metadataMap + (target.path to fetched)
+                            metadataMap = nextMap
+                            syncCurrentFolderCovers(nextMap)
+                        }
+                    }
+                }
+            }
+
+            // Sondeo ligero de tiempo, carga diferida de subtítulos, diagnóstico y avance en cola aleatoria
             LaunchedEffect(currentScreen) {
                 var ticks = 0
                 while (currentScreen == TvScreen.PLAYER) {
@@ -282,6 +405,15 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     playerPaused = KinevoMpvEngine.isPaused()
                     playerDiag = KinevoMpvEngine.getDiagnostics()
                     playerError = LocalRangeProxy.lastError
+                    if (KinevoMpvEngine.isFileLoaded()) {
+                        hasSeenVideoLoaded = true
+                    }
+                    if (hasSeenVideoLoaded && KinevoMpvEngine.isPlaybackFinished() && shuffleQueue.isNotEmpty()) {
+                        hasSeenVideoLoaded = false
+                        playNextInShuffle()
+                        delay(800L)
+                        continue
+                    }
                     if (pendingSubs.isNotEmpty() && (KinevoMpvEngine.isFileLoaded() || ticks >= 12)) {
                         pendingSubs.forEachIndexed { idx, subUri ->
                             KinevoMpvEngine.addSubtitle(subUri, select = idx == 0)
@@ -320,7 +452,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
             }
 
-            // Carga progresiva de portadas e información sin bloquear el listado de la carpeta
+            // Carga progresiva de portadas permanentes sin bloquear el listado de la carpeta
             LaunchedEffect(currentScreen, browserSiblings, autoFetchMetadata, tmdbApiKey) {
                 if (currentScreen != TvScreen.BROWSER) return@LaunchedEffect
                 val videos = browserSiblings.filter { it.isVideo }
@@ -334,15 +466,18 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                 }
                 metadataMap = initial
+                syncCurrentFolderCovers(initial)
                 if (!autoFetchMetadata) return@LaunchedEffect
 
                 videos.forEach { entry ->
                     val existing = metadataMap[entry.path]
-                    val needsTmdbUpgrade = tmdbApiKey.isNotBlank() && existing?.source != "TMDB"
+                    val needsTmdbUpgrade = existing?.manualOverride != true && tmdbApiKey.isNotBlank() && existing?.source != "TMDB"
                     if (existing == null || needsTmdbUpgrade) {
                         val fetched = metadataRepo.fetchMetadataForFile(entry.name, tmdbApiKey)
                         if (fetched != null) {
-                            metadataMap = metadataMap + (entry.path to fetched)
+                            val nextMap = metadataMap + (entry.path to fetched)
+                            metadataMap = nextMap
+                            syncCurrentFolderCovers(nextMap)
                         }
                     }
                 }
@@ -436,6 +571,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     onClearCache = {
                         metadataRepo.clearCache()
                         metadataMap = emptyMap()
+                        folderCoversVersion++
                         cacheSummary = metadataRepo.cacheSizeSummary()
                     },
                     onBack = { currentScreen = TvScreen.HOME }
@@ -459,25 +595,48 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         loading = browserLoading,
                         errorMsg = browserError,
                         videoOnly = videoOnlyFilter,
+                        listView = listViewMode,
                         entries = visibleEntries,
                         allSiblings = browserSiblings,
                         metadataMap = metadataMap,
+                        posterRevision = folderCoversVersion,
+                        folderCoversLookup = { dir ->
+                            if (src == null) emptyList() else metadataRepo.getFolderCovers(src.id, dir.path)
+                        },
                         loadPosterBitmap = { path -> metadataRepo.loadPosterBitmap(path) },
+                        loadRemotePreview = { url -> metadataRepo.loadRemotePreviewBitmap(url) },
                         progressLookup = { entry ->
                             if (src == null) null else store.getProgress("${src.id}:${entry.path}")
                         },
                         resumeCandidate = resumeCandidate,
+                        editingEntry = editTargetEntry,
+                        editCandidates = editCandidates,
+                        editSearching = editSearching,
+                        editSearched = editSearched,
                         onToggleVideoOnly = {
                             val next = !videoOnlyFilter
                             videoOnlyFilter = next
                             store.setVideoOnlyFilter(next)
                         },
+                        onToggleListView = {
+                            val next = !listViewMode
+                            listViewMode = next
+                            store.setListViewMode(next)
+                        },
+                        onShuffleFolder = { startShuffleFolder() },
+                        onEditEntry = { entry -> openMetadataEditor(entry) },
+                        onSearchCandidates = { q -> searchMetadataCandidates(q) },
+                        onPickCandidate = { cand -> applyManualMetadata(cand) },
+                        onResetOverride = { resetManualMetadata() },
+                        onDismissEdit = { dismissMetadataEditor() },
                         onBackToSources = {
                             resumeCandidate = null
+                            dismissMetadataEditor()
                             currentScreen = TvScreen.HOME
                         },
                         onGoUp = {
                             val active = activeSource ?: return@BrowserScreen
+                            dismissMetadataEditor()
                             val parent = computeParentPath(active, currentPath)
                             if (parent == null) {
                                 currentScreen = TvScreen.HOME
@@ -623,8 +782,15 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val statusParts = buildList {
+                                        add(playingSourceLabel)
+                                        if (shuffleQueue.isNotEmpty()) {
+                                            add("Aleatorio · ${shuffleIndex + 1} / ${shuffleQueue.size}")
+                                        }
+                                        if (playerDiag.isNotBlank()) add(playerDiag)
+                                    }
                                     Text(
-                                        text = if (playerDiag.isNotBlank()) "$playingSourceLabel · $playerDiag" else playingSourceLabel,
+                                        text = statusParts.joinToString(" · "),
                                         color = AmberCinema,
                                         fontSize = 12.sp,
                                         fontFamily = FontFamily.Monospace,
@@ -650,10 +816,19 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         )
                                     }
                                 }
-                                TvActionButton(
-                                    text = "Cerrar",
-                                    onClick = { exitPlayer() }
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (shuffleQueue.isNotEmpty()) {
+                                        TvActionButton(
+                                            text = "Siguiente",
+                                            primary = true,
+                                            onClick = { playNextInShuffle() }
+                                        )
+                                    }
+                                    TvActionButton(
+                                        text = "Cerrar",
+                                        onClick = { exitPlayer() }
+                                    )
+                                }
                             }
 
                             Column {
@@ -1012,6 +1187,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         playerDiag = ""
         playerError = null
         playerPanel = PlayerPanel.NONE
+        hasSeenVideoLoaded = false
         touchOsd()
         currentScreen = TvScreen.PLAYER
 
@@ -1052,6 +1228,10 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         activeSubText = ""
         playerDiag = ""
         playerError = null
+        shuffleQueue = emptyList()
+        shuffleIndex = 0
+        shuffleSource = null
+        hasSeenVideoLoaded = false
         currentScreen = if (activeSource != null) TvScreen.BROWSER else TvScreen.HOME
     }
 
@@ -1153,6 +1333,13 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             when (currentScreen) {
                 TvScreen.BROWSER -> {
+                    if (editTargetEntry != null) {
+                        editTargetEntry = null
+                        editCandidates = emptyList()
+                        editSearching = false
+                        editSearched = false
+                        return true
+                    }
                     if (resumeCandidate != null) {
                         resumeCandidate = null
                         return true

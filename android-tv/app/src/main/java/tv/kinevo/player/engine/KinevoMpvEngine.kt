@@ -164,6 +164,11 @@ object KinevoMpvEngine {
         return tracks > 0 || getDuration() > 0.0
     }
 
+    fun isPlaybackFinished(): Boolean {
+        if (!initialized) return false
+        return runCatching { MPVLib.getPropertyString("eof-reached") == "yes" }.getOrDefault(false)
+    }
+
     fun getDiagnostics(): String {
         if (!initialized) return ""
         val vo = runCatching { MPVLib.getPropertyString("current-vo") }.getOrNull().orEmpty()

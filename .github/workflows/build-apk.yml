@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Etiqueta del Release (ej. v1.4.0). Déjalo vacío para usar la versión de Gradle.'
+        description: 'Etiqueta del Release (ej. v1.5.0). Déjalo vacío para usar la versión de Gradle.'
         required: false
         type: string
         default: ''
@@ -41,7 +41,7 @@ jobs:
         working-directory: .
         run: |
           APP_VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' android-tv/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')"
-          APP_VERSION="${APP_VERSION:-1.4.0}"
+          APP_VERSION="${APP_VERSION:-1.5.0}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version_tag }}" ]]; then
             TAG="${{ inputs.version_tag }}"
             RELEASE_NAME="Kinevo Android TV ${TAG}"
@@ -154,14 +154,15 @@ jobs:
           body: |
             ## Kinevo v${{ steps.meta.outputs.app_version }} para Android TV (TCL C725)
 
-            **Filtro «Solo vídeos» + cuadrícula de portadas e info automática en español (iTunes ES + TVmaze + TMDB opcional).** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
+            **Corrección manual de portadas, vista Lista/Portadas, almacenamiento permanente, mosaicos de carpeta y reproducción aleatoria.** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
 
             ### Novedades v${{ steps.meta.outputs.app_version }}
-            - **Filtro «Solo vídeos»:** oculta carpetas y archivos no reproducibles en la carpeta actual y recuerda tu preferencia.
-            - **Portadas y sinopsis automáticas sin clave:** limpia nombres de archivo técnicos (título, año y tipo película/serie) y busca carátulas e info en **iTunes Search (ES)** y **TVmaze** con caché local redimensionada (`~320 px` para cuidar los 2 GB RAM de la TCL C725).
-            - **Cuadrícula de pósters + ficha superior:** navega en 4 columnas con el mando viendo año, género, puntuación, tamaño, subtítulos, minuto guardado y sinopsis del título enfocado.
-            - **Ajustes (TMDB opcional):** permite guardar tu propia clave/token de **TMDB** localmente en el TV, desactivar la búsqueda automática o vaciar la caché de portadas.
-            - **Incluye todo lo de v1.3.2:** subtítulos visibles en `HW Embed`, selector de subtítulos de carpeta, manejador SMB único con reintentos, foco en **Reanudar**, flechas **±10 s** y barra rápida **±5 min**.
+            - **Corrección manual de portada y nombre:** pulsa el botón **Corregir** en la barra o **mantén pulsado OK** sobre cualquier vídeo para buscar manualmente en **iTunes ES**, **TVmaze** y **TMDB** (si configuraste clave), elegir la carátula exacta o restablecer la automática.
+            - **Vista Portadas / Lista:** alterna entre la cuadrícula grande en 4 columnas y una vista de **Lista** compacta con miniaturas `2:3`, info y sinopsis (preferencia guardada).
+            - **Portadas permanentes:** las carátulas y fichas ahora se guardan en la memoria interna permanente (`filesDir`), migrando las existentes automáticamente; las correcciones manuales quedan fijadas y no se sobrescriben.
+            - **Mosaico de carpeta:** cada carpeta muestra hasta **4 portadas guardadas** de su interior en mosaico `2×2` (o 1 si solo hay una).
+            - **Reproducción aleatoria en carpeta:** el botón **Aleatorio** crea una cola mezclada con los vídeos de la carpeta actual, avanza automáticamente al terminar cada vídeo y añade **Siguiente** y el contador `Aleatorio · X / Y` en el reproductor.
+            - **Incluye todo lo de v1.4.0 / v1.3.2:** filtro **Solo vídeos**, subtítulos visibles en `HW Embed`, selector de subtítulos de carpeta, manejador SMB único con reintentos, foco en **Reanudar**, flechas **±10 s** y barra rápida **±5 min**.
 
             ### Perfil incluido
             - **Aceleración HW:** `mediacodec` + `mediacodec_embed` (ajustable en vivo desde **Vídeo**)

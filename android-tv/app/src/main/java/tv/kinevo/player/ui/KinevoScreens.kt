@@ -18,17 +18,18 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -53,6 +54,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -598,7 +600,7 @@ fun SettingsScreen(
 
         TvCardRow(
             title = if (autoFetch) "Búsqueda automática de portadas: Activada" else "Búsqueda automática de portadas: Desactivada",
-            subtitle = "Descarga carátula, año, género y sinopsis en segundo plano y los guarda en caché local.",
+            subtitle = "Descarga carátula, año, género y sinopsis y los guarda permanentemente en memoria interna.",
             badge = if (autoFetch) "SÍ" else "NO",
             onClick = { autoFetch = !autoFetch }
         )
@@ -621,11 +623,11 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(18.dp))
         TvCardRow(
-            title = "Vaciar caché de portadas",
-            subtitle = cacheSummary,
+            title = "Vaciar portadas guardadas",
+            subtitle = "$cacheSummary · Almacenamiento permanente interno",
             onClick = {
                 onClearCache()
-                savedNotice = "Caché de portadas eliminada."
+                savedNotice = "Portadas y fichas guardadas eliminadas."
             }
         )
 
@@ -647,11 +649,115 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun TvPosterCard(
+private fun FolderMosaicPreview(
+    coverPaths: List<String>,
+    posterRevision: Int,
+    loadPosterBitmap: (String) -> Bitmap?,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val bitmaps = remember(coverPaths, posterRevision) {
+        coverPaths.mapNotNull { path -> loadPosterBitmap(path) }.take(4)
+    }
+
+    Box(
+        modifier = modifier.background(
+            Brush.verticalGradient(listOf(Color(0xFF161922), Color(0xFF0A0B0E)))
+        )
+    ) {
+        when (bitmaps.size) {
+            0 -> Box(
+                modifier = Modifier.fillMaxSize().padding(if (compact) 4.dp else 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (compact) "DIR" else "CARPETA",
+                    color = AmberCinema,
+                    fontSize = if (compact) 10.sp else 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            1 -> Image(
+                bitmap = bitmaps[0].asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            2 -> Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Image(
+                    bitmap = bitmaps[0].asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+                Image(
+                    bitmap = bitmaps[1].asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+            }
+            else -> Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Image(
+                        bitmap = bitmaps[0].asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    Image(
+                        bitmap = bitmaps[1].asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Image(
+                        bitmap = bitmaps[2].asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    if (bitmaps.size >= 4) {
+                        Image(
+                            bitmap = bitmaps[3].asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(Color(0xFF141720))
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderMosaicCard(
     title: String,
-    caption: String,
-    posterBitmap: Bitmap?,
-    progressFraction: Float?,
+    coverPaths: List<String>,
+    posterRevision: Int,
+    loadPosterBitmap: (String) -> Bitmap?,
     onFocus: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -663,6 +769,314 @@ private fun TvPosterCard(
             .onFocusChanged { state ->
                 focused = state.isFocused
                 if (state.isFocused) onFocus()
+            }
+            .focusable()
+            .clickable { onClick() }
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f),
+            shape = RoundedCornerShape(10.dp),
+            color = SurfaceDark,
+            border = if (focused) BorderStroke(2.5.dp, AmberCinema) else BorderStroke(1.dp, BorderSubtle)
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                FolderMosaicPreview(
+                    coverPaths = coverPaths,
+                    posterRevision = posterRevision,
+                    loadPosterBitmap = loadPosterBitmap,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9050507)))
+                        )
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = if (coverPaths.isEmpty()) "CARPETA" else "CARPETA · ${coverPaths.size}",
+                        color = AmberCinema,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = title,
+            color = if (focused) AmberCinema else Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "Pulsa OK para abrir",
+            color = TextMuted,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TvCompactFolderRow(
+    title: String,
+    coverPaths: List<String>,
+    posterRevision: Int,
+    loadPosterBitmap: (String) -> Bitmap?,
+    onFocus: () -> Unit,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused) onFocus()
+            }
+            .focusable()
+            .clickable { onClick() },
+        shape = RoundedCornerShape(10.dp),
+        color = if (focused) Color(0xFF16181F) else SurfaceDark,
+        border = if (focused) BorderStroke(2.dp, AmberCinema) else BorderStroke(1.dp, BorderSubtle)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            FolderMosaicPreview(
+                coverPaths = coverPaths,
+                posterRevision = posterRevision,
+                loadPosterBitmap = loadPosterBitmap,
+                compact = true,
+                modifier = Modifier
+                    .size(width = 54.dp, height = 81.dp)
+                    .clip(RoundedCornerShape(6.dp))
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = if (focused) AmberCinema else Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = if (coverPaths.isEmpty()) "Carpeta · Pulsa OK para abrir" else "Carpeta · ${coverPaths.size} portadas guardadas",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = "ABRIR",
+                color = AmberCinema,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvCompactVideoRow(
+    title: String,
+    infoLine: String,
+    overview: String,
+    posterBitmap: Bitmap?,
+    progressFraction: Float?,
+    onFocus: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    var longPressConsumed by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused) onFocus()
+            }
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                val isOk = native.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || native.keyCode == KeyEvent.KEYCODE_ENTER
+                if (!isOk) return@onPreviewKeyEvent false
+                when (native.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        if (native.isLongPress || native.repeatCount >= 2) {
+                            if (!longPressConsumed) {
+                                longPressConsumed = true
+                                onLongClick()
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        if (longPressConsumed) {
+                            longPressConsumed = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
+            .clickable { onClick() },
+        shape = RoundedCornerShape(10.dp),
+        color = if (focused) Color(0xFF16181F) else SurfaceDark,
+        border = if (focused) BorderStroke(2.dp, AmberCinema) else BorderStroke(1.dp, BorderSubtle)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 54.dp, height = 81.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        Brush.verticalGradient(listOf(Color(0xFF161922), Color(0xFF0A0B0E)))
+                    )
+            ) {
+                if (posterBitmap != null) {
+                    Image(
+                        bitmap = posterBitmap.asImageBitmap(),
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "VÍDEO",
+                            color = AmberCinema,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+                if (progressFraction != null && progressFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(Color(0x99000000))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .background(AmberCinema)
+                        )
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = if (focused) AmberCinema else Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (infoLine.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = infoLine,
+                        color = AmberCinema,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (overview.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = overview,
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvPosterCard(
+    title: String,
+    caption: String,
+    posterBitmap: Bitmap?,
+    progressFraction: Float?,
+    onFocus: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    var longPressConsumed by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused) onFocus()
+            }
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                val isOk = native.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || native.keyCode == KeyEvent.KEYCODE_ENTER
+                if (!isOk) return@onPreviewKeyEvent false
+                when (native.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        if (native.isLongPress || native.repeatCount >= 2) {
+                            if (!longPressConsumed) {
+                                longPressConsumed = true
+                                onLongClick()
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        if (longPressConsumed) {
+                            longPressConsumed = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
             }
             .focusable()
             .clickable { onClick() }
@@ -756,6 +1170,219 @@ private fun TvPosterCard(
 }
 
 @Composable
+private fun EditMetadataDialog(
+    entry: BrowserEntry,
+    currentMeta: MediaMetadata?,
+    candidates: List<MediaMetadata>,
+    searching: Boolean,
+    searched: Boolean,
+    loadRemotePreview: suspend (String) -> Bitmap?,
+    onSearch: (String) -> Unit,
+    onPickCandidate: (MediaMetadata) -> Unit,
+    onResetOverride: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val parsedInitial = remember(entry.path) { MediaTitleParser.parse(entry.name) }
+    var query by remember(entry.path) {
+        mutableStateOf(currentMeta?.title?.ifBlank { parsedInitial.title } ?: parsedInitial.title)
+    }
+    val searchBtnFocus = remember { FocusRequester() }
+    LaunchedEffect(entry.path) {
+        delay(60L)
+        runCatching { searchBtnFocus.requestFocus() }
+    }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = AmberCinema,
+        unfocusedBorderColor = BorderSubtle,
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        focusedLabelColor = AmberCinema,
+        unfocusedLabelColor = TextMuted,
+        cursorColor = AmberCinema
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.84f)
+                .padding(vertical = 24.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = SurfaceDark,
+            border = BorderStroke(1.dp, AmberCinema)
+        ) {
+            Column(modifier = Modifier.padding(24.dp)) {
+                Text(
+                    text = "Corregir portada e información",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = entry.name,
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("Título de la película o serie") },
+                        singleLine = true,
+                        colors = fieldColors,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearch(query) }),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TvActionButton(
+                        text = if (searching) "Buscando…" else "Buscar",
+                        primary = true,
+                        modifier = Modifier.focusRequester(searchBtnFocus),
+                        onClick = { onSearch(query) }
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                when {
+                    searching -> Box(
+                        modifier = Modifier.fillMaxWidth().height(120.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Buscando coincidencias…", color = TextMuted, fontSize = 14.sp)
+                    }
+                    candidates.isEmpty() -> Box(
+                        modifier = Modifier.fillMaxWidth().height(90.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (searched) {
+                                "Sin resultados para «$query». Prueba otro nombre o quita el año."
+                            } else {
+                                "Pulsa «Buscar» para elegir manualmente la portada y el título correcto."
+                            },
+                            color = TextMuted,
+                            fontSize = 13.sp
+                        )
+                    }
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 290.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(candidates, key = { "${it.source}-${it.title}-${it.year}-${it.posterUrl}" }) { cand ->
+                            var previewBmp by remember(cand.posterUrl) { mutableStateOf<Bitmap?>(null) }
+                            var rowFocused by remember { mutableStateOf(false) }
+                            LaunchedEffect(cand.posterUrl) {
+                                if (cand.posterUrl.isNotBlank()) {
+                                    previewBmp = loadRemotePreview(cand.posterUrl)
+                                }
+                            }
+                            val subMeta = buildList {
+                                cand.year?.let { add(it.toString()) }
+                                add(if (cand.kind == "tv" || cand.kind == "series") "Serie" else "Película")
+                                cand.rating?.let { add(String.format(Locale.US, "%.1f / 10", it)) }
+                                if (cand.source.isNotBlank()) add(cand.source)
+                            }.joinToString(" · ")
+
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { rowFocused = it.isFocused }
+                                    .focusable()
+                                    .clickable { onPickCandidate(cand) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (rowFocused) Color(0xFF1A1D26) else SurfaceElevated,
+                                border = if (rowFocused) BorderStroke(2.dp, AmberCinema) else BorderStroke(1.dp, BorderSubtle)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 48.dp, height = 72.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFF0E1016)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (previewBmp != null) {
+                                            Image(
+                                                bitmap = previewBmp!!.asImageBitmap(),
+                                                contentDescription = cand.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text("IMG", color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = cand.title,
+                                            color = if (rowFocused) AmberCinema else Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = subMeta,
+                                            color = AmberCinema,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (cand.overview.isNotBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = cand.overview,
+                                                color = TextMuted,
+                                                fontSize = 11.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (currentMeta?.manualOverride == true) {
+                        TvActionButton(
+                            text = "Restablecer automática",
+                            onClick = onResetOverride
+                        )
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+                    TvActionButton(text = "Cancelar", onClick = onDismiss)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun BrowserScreen(
     sourceTitle: String,
     protocolLabel: String,
@@ -763,13 +1390,28 @@ fun BrowserScreen(
     loading: Boolean,
     errorMsg: String?,
     videoOnly: Boolean,
+    listView: Boolean,
     entries: List<BrowserEntry>,
     allSiblings: List<BrowserEntry>,
     metadataMap: Map<String, MediaMetadata>,
+    posterRevision: Int,
+    folderCoversLookup: (BrowserEntry) -> List<String>,
     loadPosterBitmap: (String) -> Bitmap?,
+    loadRemotePreview: suspend (String) -> Bitmap?,
     progressLookup: (BrowserEntry) -> PlaybackProgress?,
     resumeCandidate: Pair<BrowserEntry, PlaybackProgress>?,
+    editingEntry: BrowserEntry?,
+    editCandidates: List<MediaMetadata>,
+    editSearching: Boolean,
+    editSearched: Boolean,
     onToggleVideoOnly: () -> Unit,
+    onToggleListView: () -> Unit,
+    onShuffleFolder: () -> Unit,
+    onEditEntry: (BrowserEntry) -> Unit,
+    onSearchCandidates: (String) -> Unit,
+    onPickCandidate: (MediaMetadata) -> Unit,
+    onResetOverride: () -> Unit,
+    onDismissEdit: () -> Unit,
     onBackToSources: () -> Unit,
     onGoUp: () -> Unit,
     onRefresh: () -> Unit,
@@ -777,41 +1419,58 @@ fun BrowserScreen(
     onConfirmResume: (Boolean) -> Unit,
     onDismissResume: () -> Unit
 ) {
-    var focusedEntry by remember(currentPath, videoOnly) { mutableStateOf<BrowserEntry?>(null) }
+    var focusedEntry by remember(currentPath, videoOnly, listView) { mutableStateOf<BrowserEntry?>(null) }
     val activePreview = focusedEntry?.takeIf { e -> entries.any { it.path == e.path } } ?: entries.firstOrNull()
+    val hasVideosInFolder = entries.any { it.isVideo }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(OledBg)
-            .padding(horizontal = 40.dp, vertical = 22.dp)
+            .padding(horizontal = 36.dp, vertical = 20.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "$sourceTitle · $protocolLabel",
-                        color = AmberCinema,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "$sourceTitle · $protocolLabel",
+                    color = AmberCinema,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = currentPath.ifBlank { "/" },
+                    color = Color.White,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (hasVideosInFolder) {
+                        TvActionButton(
+                            text = "Aleatorio",
+                            primary = true,
+                            onClick = onShuffleFolder
+                        )
+                    }
+                    if (activePreview != null && activePreview.isVideo) {
+                        TvActionButton(
+                            text = "Corregir",
+                            onClick = { onEditEntry(activePreview) }
+                        )
+                    }
+                    TvActionButton(
+                        text = if (listView) "Portadas" else "Lista",
+                        onClick = onToggleListView
                     )
-                    Text(
-                        text = currentPath.ifBlank { "/" },
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvActionButton(
                         text = if (videoOnly) "Solo vídeos: Sí" else "Solo vídeos",
-                        primary = videoOnly,
+                        primary = videoOnly && !hasVideosInFolder,
                         onClick = onToggleVideoOnly
                     )
                     TvActionButton(text = "Fuentes", onClick = onBackToSources)
@@ -821,13 +1480,13 @@ fun BrowserScreen(
             }
 
             // Ficha compacta del elemento enfocado (altura fija para evitar saltos en el grid)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(74.dp)
+                    .height(68.dp)
                     .background(SurfaceDark, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (activePreview == null) {
@@ -837,6 +1496,7 @@ fun BrowserScreen(
                         fontSize = 13.sp
                     )
                 } else if (activePreview.isDirectory) {
+                    val covers = folderCoversLookup(activePreview)
                     Column {
                         Text(
                             text = activePreview.name,
@@ -848,7 +1508,11 @@ fun BrowserScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "Carpeta · Pulsa OK para abrir",
+                            text = if (covers.isEmpty()) {
+                                "Carpeta · Pulsa OK para abrir"
+                            } else {
+                                "Carpeta · ${covers.size} portadas guardadas · Pulsa OK para abrir"
+                            },
                             color = TextMuted,
                             fontSize = 12.sp
                         )
@@ -871,6 +1535,7 @@ fun BrowserScreen(
                         }
                         if (prog != null) add("Reanudar ${MediaFormats.formatTime(prog.positionSec)}")
                         if (!meta?.source.isNullOrBlank()) add(meta!!.source)
+                        if (meta?.manualOverride == true) add("Fija")
                     }
                     Column {
                         Row(
@@ -894,20 +1559,21 @@ fun BrowserScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = meta?.overview?.takeIf { it.isNotBlank() } ?: "Archivo: ${activePreview.name}",
+                            text = meta?.overview?.takeIf { it.isNotBlank() }
+                                ?: "Archivo: ${activePreview.name} · Mantén OK o pulsa Corregir para editar portada",
                             color = TextMuted,
                             fontSize = 12.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            lineHeight = 16.sp
+                            lineHeight = 15.sp
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
 
             when {
                 loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -933,6 +1599,64 @@ fun BrowserScreen(
                         fontSize = 14.sp
                     )
                 }
+                listView -> {
+                    val folders = entries.filter { it.isDirectory }
+                    val videos = entries.filter { it.isVideo }
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(folders, key = { "ldir-${it.path}" }) { entry ->
+                            TvCompactFolderRow(
+                                title = entry.name,
+                                coverPaths = folderCoversLookup(entry),
+                                posterRevision = posterRevision,
+                                loadPosterBitmap = loadPosterBitmap,
+                                onFocus = { focusedEntry = entry },
+                                onClick = { onSelectEntry(entry) }
+                            )
+                        }
+                        items(videos, key = { "lvid-${it.path}" }) { entry ->
+                            val parsed = remember(entry.name) { MediaTitleParser.parse(entry.name) }
+                            val meta = metadataMap[entry.path]
+                            val posterBmp = remember(meta?.posterPath, meta?.fetchedAt, posterRevision) {
+                                meta?.posterPath?.takeIf { it.isNotBlank() }?.let { loadPosterBitmap(it) }
+                            }
+                            val prog = progressLookup(entry)
+                            val progPct = if (prog != null && prog.durationSec > 0.0) {
+                                (prog.positionSec / prog.durationSec).toFloat().coerceIn(0f, 1f)
+                            } else {
+                                null
+                            }
+                            val subs = MediaFormats.findMatchingSubtitles(entry.name, allSiblings)
+                            val displayTitle = meta?.title?.ifBlank { parsed.title } ?: parsed.title
+                            val infoLine = buildList {
+                                val yr = meta?.year ?: parsed.year
+                                if (yr != null) add(yr.toString())
+                                if (!meta?.genre.isNullOrBlank()) add(meta!!.genre)
+                                meta?.rating?.let { add(String.format(Locale.US, "%.1f / 10", it)) }
+                                add(MediaFormats.extensionOf(entry.name).uppercase())
+                                val sz = MediaFormats.formatSize(entry.sizeBytes)
+                                if (sz.isNotBlank()) add(sz)
+                                if (subs.isNotEmpty()) add("Sub")
+                                if (prog != null) add(MediaFormats.formatTime(prog.positionSec))
+                                if (meta?.manualOverride == true) add("Fija")
+                            }.joinToString(" · ")
+
+                            TvCompactVideoRow(
+                                title = displayTitle,
+                                infoLine = infoLine,
+                                overview = meta?.overview?.takeIf { it.isNotBlank() } ?: entry.name,
+                                posterBitmap = posterBmp,
+                                progressFraction = progPct,
+                                onFocus = { focusedEntry = entry },
+                                onClick = { onSelectEntry(entry) },
+                                onLongClick = { onEditEntry(entry) }
+                            )
+                        }
+                    }
+                }
                 else -> {
                     val folders = entries.filter { it.isDirectory }
                     val videos = entries.filter { it.isVideo }
@@ -945,13 +1669,14 @@ fun BrowserScreen(
                     ) {
                         items(
                             items = folders,
-                            key = { "dir-${it.path}" },
-                            span = { GridItemSpan(2) }
+                            key = { "dir-${it.path}" }
                         ) { entry ->
-                            TvCardRow(
+                            FolderMosaicCard(
                                 title = entry.name,
-                                subtitle = "Carpeta",
-                                badge = "ABRIR",
+                                coverPaths = folderCoversLookup(entry),
+                                posterRevision = posterRevision,
+                                loadPosterBitmap = loadPosterBitmap,
+                                onFocus = { focusedEntry = entry },
                                 onClick = { onSelectEntry(entry) }
                             )
                         }
@@ -961,7 +1686,7 @@ fun BrowserScreen(
                         ) { entry ->
                             val parsed = remember(entry.name) { MediaTitleParser.parse(entry.name) }
                             val meta = metadataMap[entry.path]
-                            val posterBmp = remember(meta?.posterPath) {
+                            val posterBmp = remember(meta?.posterPath, meta?.fetchedAt, posterRevision) {
                                 meta?.posterPath?.takeIf { it.isNotBlank() }?.let { loadPosterBitmap(it) }
                             }
                             val prog = progressLookup(entry)
@@ -976,6 +1701,7 @@ fun BrowserScreen(
                                 if (yr != null) add(yr.toString())
                                 add(MediaFormats.extensionOf(entry.name).uppercase())
                                 if (prog != null) add(MediaFormats.formatTime(prog.positionSec))
+                                if (meta?.manualOverride == true) add("Fija")
                             }.joinToString(" · ")
 
                             TvPosterCard(
@@ -984,12 +1710,28 @@ fun BrowserScreen(
                                 posterBitmap = posterBmp,
                                 progressFraction = progPct,
                                 onFocus = { focusedEntry = entry },
-                                onClick = { onSelectEntry(entry) }
+                                onClick = { onSelectEntry(entry) },
+                                onLongClick = { onEditEntry(entry) }
                             )
                         }
                     }
                 }
             }
+        }
+
+        if (editingEntry != null) {
+            EditMetadataDialog(
+                entry = editingEntry,
+                currentMeta = metadataMap[editingEntry.path],
+                candidates = editCandidates,
+                searching = editSearching,
+                searched = editSearched,
+                loadRemotePreview = loadRemotePreview,
+                onSearch = onSearchCandidates,
+                onPickCandidate = onPickCandidate,
+                onResetOverride = onResetOverride,
+                onDismiss = onDismissEdit
+            )
         }
 
         if (resumeCandidate != null) {
