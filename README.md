@@ -6,15 +6,17 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 
 ---
 
-## Qué incluye esta versión (v1.3.2)
+## Qué incluye esta versión (v1.4.0)
 
+- **Filtro «Solo vídeos»:** botón en el explorador para ocultar carpetas y archivos que no sean vídeo dentro de la carpeta actual.
+- **Cuadrícula de portadas e info automática:** limpia el nombre de cada archivo y busca carátula, año, género, puntuación y sinopsis automáticamente sin clave (**iTunes Search ES** para películas y **TVmaze** para series), con caché ligera en disco.
+- **Ajustes y TMDB opcional:** desde **Ajustes** en Inicio puedes desactivar la descarga de portadas, vaciar la caché o añadir tu propia clave de **TMDB** guardada solo en el televisor.
 - **Subtítulos visibles en HW Embed (`mediacodec_embed`):** renderiza en pantalla subtítulos integrados y externos (`.srt`, `.ass`, `.ssa`, `.vtt`) sobre el vídeo acelerado por hardware, respetando pista activa y retardo `±100 ms`.
 - **Selector de subtítulos de carpeta:** desde el botón **Subtítulos** puedes elegir manualmente cualquier subtítulo de la misma carpeta aunque no coincida exactamente con el nombre del vídeo.
 - **Corrección de bloqueo SMB al saltar en NAS (`0xc0000054`):** reutiliza un único manejador de solo lectura por vídeo con lecturas serializadas de 128 KB, reintentos con reconexión automática, respuesta HTTP `503` segura si el bloqueo persiste y limpieza automática del aviso al recuperarse.
 - **HW Embed (`mediacodec_embed`) predeterminado:** calibrado para reproducción directa en TCL C725, manteniendo **HW Copy** y **Software (CPU)** disponibles desde el botón **Vídeo**.
 - **Diálogo Reanudar con foco aislado:** al elegir un vídeo empezado, el mando selecciona directamente **Reanudar**, **Empezar de cero** o **Cancelar** sin mover la lista de atrás.
-- **Explorador interno USB y red (blindado en CI):** no depende del selector de archivos externo ni copia vídeos a la memoria interna de la TV.
-- **Versión visible en pantalla:** en la esquina superior izquierda verás **`v1.3.2 · Explorador interno`** para confirmar al instante que tienes instalada la compilación correcta.
+- **Versión visible en pantalla:** en la esquina superior izquierda verás **`v1.4.0 · Explorador interno`** para confirmar al instante que tienes instalada la compilación correcta.
 - **Streaming real sin copia (`127.0.0.1` HTTP Range):** proxy local de 128 KB con acceso aleatorio real por *offset* en **NFSv3**, manejador compartido en **SMBv2/v3** y soporte de tamaño desconocido.
 - **Audio PCM universal + toggle eARC:** suena en cualquier TV/barra por defecto y permite activar *passthrough* **HDMI eARC** desde el panel **Audio**.
 
@@ -23,10 +25,10 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 ## Descargar la APK lista para instalar
 
 1. Entra en la pestaña **Releases** de este repositorio en GitHub.
-2. Descarga el archivo `Kinevo-v1.3.2-android-tv-*.apk` más reciente.
+2. Descarga el archivo `Kinevo-v1.4.0-android-tv-*.apk` más reciente.
 3. Si deseas comprobar su integridad, verifica su firma con `SHA256SUMS.txt`.
 
-> Si al pulsar en tu TV todavía aparece un selector de exploradores externos, estás ejecutando una versión antigua. Desinstálala e instala la nueva **v1.3.2** desde **Releases**.
+> Si al pulsar en tu TV todavía aparece un selector de exploradores externos, estás ejecutando una versión antigua. Desinstálala e instala la nueva **v1.4.0** desde **Releases**.
 
 > La APK se compila **automáticamente** en GitHub Actions (`.github/workflows/build-apk.yml`) a partir de `android-tv/`, descargando `libmpv 0.4.1`, `smbj` y `nfs-client` desde **Maven Central** sin pasos manuales.
 
@@ -80,6 +82,6 @@ Al abrir Kinevo en Android TV 11 verás el botón **Conceder permiso** si aún n
 ## Generación automática en Releases
 
 `.github/workflows/build-apk.yml` se ejecuta automáticamente en cada:
-- **Push a `main`** → actualiza el Release **`v1.3.2`** con el número de versión leído de `android-tv/app/build.gradle.kts`.
-- **Etiqueta de versión** (`git tag v1.3.2 && git push origin v1.3.2`) → publica un Release oficial con esa etiqueta.
+- **Push a `main`** → actualiza el Release **`v1.4.0`** con el número de versión leído de `android-tv/app/build.gradle.kts`.
+- **Etiqueta de versión** (`git tag v1.4.0 && git push origin v1.4.0`) → publica un Release oficial con esa etiqueta.
 - **Ejecución manual** desde **Actions → Generar APK Android TV y publicar Release**.

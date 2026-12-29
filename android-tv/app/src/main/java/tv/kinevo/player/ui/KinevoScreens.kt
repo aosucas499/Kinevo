@@ -1,7 +1,9 @@
 package tv.kinevo.player.ui
 
+import android.graphics.Bitmap
 import android.view.KeyEvent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,17 +46,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import tv.kinevo.player.metadata.MediaMetadata
+import tv.kinevo.player.metadata.MediaTitleParser
 import tv.kinevo.player.network.BrowserEntry
 import tv.kinevo.player.network.DiscoveredHost
 import tv.kinevo.player.network.MediaFormats
@@ -57,6 +70,7 @@ import tv.kinevo.player.network.NetworkServer
 import tv.kinevo.player.network.PlaybackProgress
 import tv.kinevo.player.network.SourceProtocol
 import tv.kinevo.player.network.UsbVolume
+import java.util.Locale
 
 val OledBg = Color(0xFF050507)
 val SurfaceDark = Color(0xFF0E1014)
@@ -179,7 +193,8 @@ fun HomeScreen(
     onOpenServer: (NetworkServer) -> Unit,
     onDeleteServer: (NetworkServer) -> Unit,
     onScanLan: () -> Unit,
-    onAddServer: () -> Unit
+    onAddServer: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -212,12 +227,13 @@ fun HomeScreen(
                     )
                 }
                 Text(
-                    text = "Lectura directa USB (/storage/*) y red SMBv2/v3 · NFSv3 sin copiar archivos",
+                    text = "Lectura directa USB (/storage/) y red SMBv2/v3 · NFSv3 sin copiar archivos",
                     color = TextMuted,
                     fontSize = 13.sp
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvActionButton(text = "Ajustes", onClick = onOpenSettings)
                 TvActionButton(text = "Escanear red", onClick = onScanLan)
                 TvActionButton(text = "+ Añadir servidor", primary = true, onClick = onAddServer)
             }
@@ -544,16 +560,216 @@ fun AddServerScreen(
 }
 
 @Composable
+fun SettingsScreen(
+    autoFetchMetadata: Boolean,
+    initialTmdbKey: String,
+    cacheSummary: String,
+    onSave: (autoFetch: Boolean, tmdbKey: String) -> Unit,
+    onClearCache: () -> Unit,
+    onBack: () -> Unit
+) {
+    var autoFetch by remember { mutableStateOf(autoFetchMetadata) }
+    var tmdbKey by remember { mutableStateOf(initialTmdbKey) }
+    var savedNotice by remember { mutableStateOf("") }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = AmberCinema,
+        unfocusedBorderColor = BorderSubtle,
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        focusedLabelColor = AmberCinema,
+        unfocusedLabelColor = TextMuted,
+        cursorColor = AmberCinema
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OledBg)
+            .padding(horizontal = 40.dp, vertical = 28.dp)
+    ) {
+        Text("Ajustes de catálogo y portadas", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "Por defecto Kinevo busca carátulas e info sin clave (iTunes España para películas y TVmaze para series).",
+            color = TextMuted,
+            fontSize = 13.sp
+        )
+        Spacer(Modifier.height(22.dp))
+
+        TvCardRow(
+            title = if (autoFetch) "Búsqueda automática de portadas: Activada" else "Búsqueda automática de portadas: Desactivada",
+            subtitle = "Descarga carátula, año, género y sinopsis en segundo plano y los guarda en caché local.",
+            badge = if (autoFetch) "SÍ" else "NO",
+            onClick = { autoFetch = !autoFetch }
+        )
+
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(
+            value = tmdbKey,
+            onValueChange = { tmdbKey = it },
+            label = { Text("Clave o token de TMDB (opcional, solo se guarda en este TV)") },
+            singleLine = true,
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Déjalo vacío para usar iTunes Search (ES) y TVmaze automáticamente sin cuenta.",
+            color = TextMuted,
+            fontSize = 12.sp
+        )
+
+        Spacer(Modifier.height(18.dp))
+        TvCardRow(
+            title = "Vaciar caché de portadas",
+            subtitle = cacheSummary,
+            onClick = {
+                onClearCache()
+                savedNotice = "Caché de portadas eliminada."
+            }
+        )
+
+        if (savedNotice.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(savedNotice, color = AmberCinema, fontSize = 13.sp)
+        }
+
+        Spacer(Modifier.height(24.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvActionButton(
+                text = "Guardar ajustes",
+                primary = true,
+                onClick = { onSave(autoFetch, tmdbKey.trim()) }
+            )
+            TvActionButton(text = "Volver", onClick = onBack)
+        }
+    }
+}
+
+@Composable
+private fun TvPosterCard(
+    title: String,
+    caption: String,
+    posterBitmap: Bitmap?,
+    progressFraction: Float?,
+    onFocus: () -> Unit,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused) onFocus()
+            }
+            .focusable()
+            .clickable { onClick() }
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f),
+            shape = RoundedCornerShape(10.dp),
+            color = SurfaceDark,
+            border = if (focused) BorderStroke(2.5.dp, AmberCinema) else BorderStroke(1.dp, BorderSubtle)
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (posterBitmap != null) {
+                    Image(
+                        bitmap = posterBitmap.asImageBitmap(),
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0xFF161922), Color(0xFF0A0B0E))
+                                )
+                            )
+                            .padding(14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "VÍDEO",
+                                color = AmberCinema,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = title,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                if (progressFraction != null && progressFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .background(Color(0x99000000))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .background(AmberCinema)
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = title,
+            color = if (focused) AmberCinema else Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (caption.isNotBlank()) {
+            Text(
+                text = caption,
+                color = TextMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 fun BrowserScreen(
     sourceTitle: String,
     protocolLabel: String,
     currentPath: String,
     loading: Boolean,
     errorMsg: String?,
+    videoOnly: Boolean,
     entries: List<BrowserEntry>,
     allSiblings: List<BrowserEntry>,
+    metadataMap: Map<String, MediaMetadata>,
+    loadPosterBitmap: (String) -> Bitmap?,
     progressLookup: (BrowserEntry) -> PlaybackProgress?,
     resumeCandidate: Pair<BrowserEntry, PlaybackProgress>?,
+    onToggleVideoOnly: () -> Unit,
     onBackToSources: () -> Unit,
     onGoUp: () -> Unit,
     onRefresh: () -> Unit,
@@ -561,11 +777,14 @@ fun BrowserScreen(
     onConfirmResume: (Boolean) -> Unit,
     onDismissResume: () -> Unit
 ) {
+    var focusedEntry by remember(currentPath, videoOnly) { mutableStateOf<BrowserEntry?>(null) }
+    val activePreview = focusedEntry?.takeIf { e -> entries.any { it.path == e.path } } ?: entries.firstOrNull()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(OledBg)
-            .padding(horizontal = 40.dp, vertical = 26.dp)
+            .padding(horizontal = 40.dp, vertical = 22.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -590,13 +809,105 @@ fun BrowserScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvActionButton(
+                        text = if (videoOnly) "Solo vídeos: Sí" else "Solo vídeos",
+                        primary = videoOnly,
+                        onClick = onToggleVideoOnly
+                    )
                     TvActionButton(text = "Fuentes", onClick = onBackToSources)
                     TvActionButton(text = "Subir", onClick = onGoUp)
                     TvActionButton(text = "Actualizar", onClick = onRefresh)
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            // Ficha compacta del elemento enfocado (altura fija para evitar saltos en el grid)
+            Spacer(Modifier.height(12.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(74.dp)
+                    .background(SurfaceDark, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (activePreview == null) {
+                    Text(
+                        text = if (loading) "Leyendo carpeta en directo…" else "Selecciona un vídeo para ver su ficha.",
+                        color = TextMuted,
+                        fontSize = 13.sp
+                    )
+                } else if (activePreview.isDirectory) {
+                    Column {
+                        Text(
+                            text = activePreview.name,
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Carpeta · Pulsa OK para abrir",
+                            color = TextMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    val parsed = remember(activePreview.name) { MediaTitleParser.parse(activePreview.name) }
+                    val meta = metadataMap[activePreview.path]
+                    val subs = MediaFormats.findMatchingSubtitles(activePreview.name, allSiblings)
+                    val prog = progressLookup(activePreview)
+                    val displayTitle = meta?.title?.ifBlank { parsed.title } ?: parsed.title
+                    val infoParts = buildList {
+                        val yr = meta?.year ?: parsed.year
+                        if (yr != null) add(yr.toString())
+                        if (!meta?.genre.isNullOrBlank()) add(meta!!.genre)
+                        meta?.rating?.let { add(String.format(Locale.US, "%.1f / 10", it)) }
+                        val sz = MediaFormats.formatSize(activePreview.sizeBytes)
+                        if (sz.isNotBlank()) add(sz)
+                        if (subs.isNotEmpty()) {
+                            add("Sub: ${subs.joinToString("/") { MediaFormats.extensionOf(it.name).uppercase() }}")
+                        }
+                        if (prog != null) add("Reanudar ${MediaFormats.formatTime(prog.positionSec)}")
+                        if (!meta?.source.isNullOrBlank()) add(meta!!.source)
+                    }
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = displayTitle,
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Text(
+                                text = infoParts.joinToString(" · "),
+                                color = AmberCinema,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = meta?.overview?.takeIf { it.isNotBlank() } ?: "Archivo: ${activePreview.name}",
+                            color = TextMuted,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
 
             when {
                 loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -612,29 +923,70 @@ fun BrowserScreen(
                     }
                 }
                 entries.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No hay carpetas ni vídeos compatibles en esta ruta.", color = TextMuted, fontSize = 14.sp)
+                    Text(
+                        if (videoOnly) {
+                            "No hay vídeos en esta carpeta. Desactiva «Solo vídeos» para ver las subcarpetas."
+                        } else {
+                            "No hay carpetas ni vídeos compatibles en esta ruta."
+                        },
+                        color = TextMuted,
+                        fontSize = 14.sp
+                    )
                 }
-                else -> LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
-                ) {
-                    items(entries, key = { it.path }) { entry ->
-                        val subs = if (entry.isVideo) MediaFormats.findMatchingSubtitles(entry.name, allSiblings) else emptyList()
-                        val prog = if (entry.isVideo) progressLookup(entry) else null
-                        val subtitleLine = when {
-                            entry.isDirectory -> "Carpeta"
-                            else -> buildString {
-                                append(MediaFormats.formatSize(entry.sizeBytes))
-                                if (subs.isNotEmpty()) append(" · Subtítulos: ${subs.joinToString(", ") { MediaFormats.extensionOf(it.name).uppercase() }}")
-                                if (prog != null) append(" · Reanudar ${MediaFormats.formatTime(prog.positionSec)}")
-                            }
+                else -> {
+                    val folders = entries.filter { it.isDirectory }
+                    val videos = entries.filter { it.isVideo }
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(
+                            items = folders,
+                            key = { "dir-${it.path}" },
+                            span = { GridItemSpan(2) }
+                        ) { entry ->
+                            TvCardRow(
+                                title = entry.name,
+                                subtitle = "Carpeta",
+                                badge = "ABRIR",
+                                onClick = { onSelectEntry(entry) }
+                            )
                         }
-                        TvCardRow(
-                            title = entry.name,
-                            subtitle = subtitleLine,
-                            badge = if (entry.isDirectory) "CARPETA" else MediaFormats.extensionOf(entry.name).uppercase(),
-                            onClick = { onSelectEntry(entry) }
-                        )
+                        items(
+                            items = videos,
+                            key = { "vid-${it.path}" }
+                        ) { entry ->
+                            val parsed = remember(entry.name) { MediaTitleParser.parse(entry.name) }
+                            val meta = metadataMap[entry.path]
+                            val posterBmp = remember(meta?.posterPath) {
+                                meta?.posterPath?.takeIf { it.isNotBlank() }?.let { loadPosterBitmap(it) }
+                            }
+                            val prog = progressLookup(entry)
+                            val progPct = if (prog != null && prog.durationSec > 0.0) {
+                                (prog.positionSec / prog.durationSec).toFloat().coerceIn(0f, 1f)
+                            } else {
+                                null
+                            }
+                            val displayTitle = meta?.title?.ifBlank { parsed.title } ?: parsed.title
+                            val caption = buildList {
+                                val yr = meta?.year ?: parsed.year
+                                if (yr != null) add(yr.toString())
+                                add(MediaFormats.extensionOf(entry.name).uppercase())
+                                if (prog != null) add(MediaFormats.formatTime(prog.positionSec))
+                            }.joinToString(" · ")
+
+                            TvPosterCard(
+                                title = displayTitle,
+                                caption = caption,
+                                posterBitmap = posterBmp,
+                                progressFraction = progPct,
+                                onFocus = { focusedEntry = entry },
+                                onClick = { onSelectEntry(entry) }
+                            )
+                        }
                     }
                 }
             }

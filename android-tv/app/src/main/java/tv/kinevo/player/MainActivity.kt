@@ -57,6 +57,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tv.kinevo.player.engine.KinevoMpvEngine
+import tv.kinevo.player.metadata.MediaMetadata
+import tv.kinevo.player.metadata.MediaMetadataRepository
 import tv.kinevo.player.network.BrowserEntry
 import tv.kinevo.player.network.DiscoveredHost
 import tv.kinevo.player.network.LanScanner
@@ -76,6 +78,7 @@ import tv.kinevo.player.ui.AmberCinema
 import tv.kinevo.player.ui.BrowserScreen
 import tv.kinevo.player.ui.HomeScreen
 import tv.kinevo.player.ui.ScannerScreen
+import tv.kinevo.player.ui.SettingsScreen
 import tv.kinevo.player.ui.SurfaceDark
 import tv.kinevo.player.ui.TextMuted
 import tv.kinevo.player.ui.TvActionButton
@@ -83,7 +86,7 @@ import tv.kinevo.player.ui.TvCardRow
 import tv.kinevo.player.ui.TvSeekBar
 import java.io.File
 
-private enum class TvScreen { HOME, SCANNER, ADD_SERVER, BROWSER, PLAYER }
+private enum class TvScreen { HOME, SCANNER, ADD_SERVER, SETTINGS, BROWSER, PLAYER }
 private enum class PlayerPanel { NONE, VIDEO, AUDIO, SUBS }
 
 private data class ActiveSource(
@@ -97,13 +100,19 @@ private data class ActiveSource(
 class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private lateinit var store: KinevoStore
+    private lateinit var metadataRepo: MediaMetadataRepository
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
-    private var appVersion by mutableStateOf("1.3.2")
+    private var appVersion by mutableStateOf("1.4.0")
     private var hasStorageAccess by mutableStateOf(true)
     private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
     private var servers by mutableStateOf<List<NetworkServer>>(emptyList())
+    private var videoOnlyFilter by mutableStateOf(false)
+    private var autoFetchMetadata by mutableStateOf(true)
+    private var tmdbApiKey by mutableStateOf("")
+    private var cacheSummary by mutableStateOf("")
+    private var metadataMap by mutableStateOf<Map<String, MediaMetadata>>(emptyMap())
 
     private var scannerRunning by mutableStateOf(false)
     private var discoveredHosts by mutableStateOf<List<DiscoveredHost>>(emptyList())
@@ -150,16 +159,21 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = KinevoStore(this)
+        metadataRepo = MediaMetadataRepository(this)
         KinevoMpvEngine.init(this)
         LocalRangeProxy.ensureStarted()
 
         appVersion = runCatching {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.2"
-        }.getOrDefault("1.3.2")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.0"
+        }.getOrDefault("1.4.0")
 
         refreshStorageState()
         servers = store.loadServers()
+        videoOnlyFilter = store.isVideoOnlyFilter()
+        autoFetchMetadata = store.isAutoFetchMetadata()
+        tmdbApiKey = store.getTmdbApiKey()
+        cacheSummary = metadataRepo.cacheSizeSummary()
 
         // Soporte si el usuario abre un vídeo directamente desde otro lugar
         intent?.data?.let { uri ->
@@ -306,6 +320,34 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
             }
 
+            // Carga progresiva de portadas e información sin bloquear el listado de la carpeta
+            LaunchedEffect(currentScreen, browserSiblings, autoFetchMetadata, tmdbApiKey) {
+                if (currentScreen != TvScreen.BROWSER) return@LaunchedEffect
+                val videos = browserSiblings.filter { it.isVideo }
+                if (videos.isEmpty()) {
+                    metadataMap = emptyMap()
+                    return@LaunchedEffect
+                }
+                val initial = buildMap<String, MediaMetadata> {
+                    videos.forEach { entry ->
+                        metadataRepo.getCached(entry.name)?.let { put(entry.path, it) }
+                    }
+                }
+                metadataMap = initial
+                if (!autoFetchMetadata) return@LaunchedEffect
+
+                videos.forEach { entry ->
+                    val existing = metadataMap[entry.path]
+                    val needsTmdbUpgrade = tmdbApiKey.isNotBlank() && existing?.source != "TMDB"
+                    if (existing == null || needsTmdbUpgrade) {
+                        val fetched = metadataRepo.fetchMetadataForFile(entry.name, tmdbApiKey)
+                        if (fetched != null) {
+                            metadataMap = metadataMap + (entry.path to fetched)
+                        }
+                    }
+                }
+            }
+
             when (currentScreen) {
                 TvScreen.HOME -> HomeScreen(
                     appVersion = appVersion,
@@ -342,6 +384,10 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         prefillHost = ""
                         prefillProtocol = SourceProtocol.SMB
                         currentScreen = TvScreen.ADD_SERVER
+                    },
+                    onOpenSettings = {
+                        cacheSummary = metadataRepo.cacheSizeSummary()
+                        currentScreen = TvScreen.SETTINGS
                     }
                 )
 
@@ -376,9 +422,32 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     onCancel = { currentScreen = TvScreen.HOME }
                 )
 
+                TvScreen.SETTINGS -> SettingsScreen(
+                    autoFetchMetadata = autoFetchMetadata,
+                    initialTmdbKey = tmdbApiKey,
+                    cacheSummary = cacheSummary,
+                    onSave = { autoFetch, key ->
+                        autoFetchMetadata = autoFetch
+                        tmdbApiKey = key
+                        store.setAutoFetchMetadata(autoFetch)
+                        store.setTmdbApiKey(key)
+                        currentScreen = TvScreen.HOME
+                    },
+                    onClearCache = {
+                        metadataRepo.clearCache()
+                        metadataMap = emptyMap()
+                        cacheSummary = metadataRepo.cacheSizeSummary()
+                    },
+                    onBack = { currentScreen = TvScreen.HOME }
+                )
+
                 TvScreen.BROWSER -> {
                     val src = activeSource
-                    val visibleEntries = browserSiblings.filter { it.isDirectory || it.isVideo }
+                    val visibleEntries = if (videoOnlyFilter) {
+                        browserSiblings.filter { it.isVideo }
+                    } else {
+                        browserSiblings.filter { it.isDirectory || it.isVideo }
+                    }
                     BrowserScreen(
                         sourceTitle = src?.title.orEmpty(),
                         protocolLabel = when (src?.protocol) {
@@ -389,12 +458,20 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         currentPath = currentPath,
                         loading = browserLoading,
                         errorMsg = browserError,
+                        videoOnly = videoOnlyFilter,
                         entries = visibleEntries,
                         allSiblings = browserSiblings,
+                        metadataMap = metadataMap,
+                        loadPosterBitmap = { path -> metadataRepo.loadPosterBitmap(path) },
                         progressLookup = { entry ->
                             if (src == null) null else store.getProgress("${src.id}:${entry.path}")
                         },
                         resumeCandidate = resumeCandidate,
+                        onToggleVideoOnly = {
+                            val next = !videoOnlyFilter
+                            videoOnlyFilter = next
+                            store.setVideoOnlyFilter(next)
+                        },
                         onBackToSources = {
                             resumeCandidate = null
                             currentScreen = TvScreen.HOME
@@ -1083,7 +1160,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     navigateUpAction?.invoke() ?: run { currentScreen = TvScreen.HOME }
                     return true
                 }
-                TvScreen.SCANNER, TvScreen.ADD_SERVER -> {
+                TvScreen.SCANNER, TvScreen.ADD_SERVER, TvScreen.SETTINGS -> {
                     currentScreen = TvScreen.HOME
                     return true
                 }
