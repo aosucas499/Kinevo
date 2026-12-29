@@ -103,7 +103,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var metadataRepo: MediaMetadataRepository
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
-    private var appVersion by mutableStateOf("1.5.0")
+    private var settingsReturnScreen by mutableStateOf(TvScreen.HOME)
+    private var appVersion by mutableStateOf("1.5.1")
     private var hasStorageAccess by mutableStateOf(true)
     private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
@@ -112,6 +113,9 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var listViewMode by mutableStateOf(false)
     private var autoFetchMetadata by mutableStateOf(true)
     private var tmdbApiKey by mutableStateOf("")
+    private var tmdbStatus by mutableStateOf("")
+    private var tmdbStatusOk by mutableStateOf<Boolean?>(null)
+    private var tmdbTesting by mutableStateOf(false)
     private var cacheSummary by mutableStateOf("")
     private var metadataMap by mutableStateOf<Map<String, MediaMetadata>>(emptyMap())
     private var folderCoversVersion by mutableIntStateOf(0)
@@ -132,6 +136,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var editCandidates by mutableStateOf<List<MediaMetadata>>(emptyList())
     private var editSearching by mutableStateOf(false)
     private var editSearched by mutableStateOf(false)
+    private var editSearchError by mutableStateOf<String?>(null)
 
     private var shuffleQueue by mutableStateOf<List<BrowserEntry>>(emptyList())
     private var shuffleIndex by mutableIntStateOf(0)
@@ -177,8 +182,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         appVersion = runCatching {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.5.0"
-        }.getOrDefault("1.5.0")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.5.1"
+        }.getOrDefault("1.5.1")
 
         refreshStorageState()
         servers = store.loadServers()
@@ -337,6 +342,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 editCandidates = emptyList()
                 editSearching = false
                 editSearched = false
+                editSearchError = null
             }
 
             fun openMetadataEditor(entry: BrowserEntry) {
@@ -344,6 +350,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 editCandidates = emptyList()
                 editSearching = false
                 editSearched = false
+                editSearchError = null
             }
 
             fun searchMetadataCandidates(query: String) {
@@ -351,9 +358,11 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 if (trimmed.length < 2) return
                 editSearching = true
                 editSearched = true
+                editSearchError = null
                 scope.launch {
-                    val found = metadataRepo.searchCandidates(trimmed, tmdbApiKey)
-                    editCandidates = found
+                    val result = metadataRepo.searchCandidates(trimmed, tmdbApiKey)
+                    editCandidates = result.items
+                    editSearchError = result.error
                     editSearching = false
                 }
             }
@@ -521,6 +530,9 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         currentScreen = TvScreen.ADD_SERVER
                     },
                     onOpenSettings = {
+                        settingsReturnScreen = TvScreen.HOME
+                        tmdbStatus = ""
+                        tmdbStatusOk = null
                         cacheSummary = metadataRepo.cacheSizeSummary()
                         currentScreen = TvScreen.SETTINGS
                     }
@@ -561,12 +573,30 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     autoFetchMetadata = autoFetchMetadata,
                     initialTmdbKey = tmdbApiKey,
                     cacheSummary = cacheSummary,
+                    tmdbStatus = tmdbStatus,
+                    tmdbStatusOk = tmdbStatusOk,
+                    tmdbTesting = tmdbTesting,
+                    onTestTmdbKey = { rawKey ->
+                        if (!tmdbTesting) {
+                            tmdbTesting = true
+                            tmdbStatus = "Comprobando conexión con themoviedb.org…"
+                            tmdbStatusOk = null
+                            scope.launch {
+                                val (ok, msg) = metadataRepo.testTmdbKey(rawKey)
+                                tmdbStatusOk = ok
+                                tmdbStatus = msg
+                                tmdbTesting = false
+                            }
+                        }
+                    },
                     onSave = { autoFetch, key ->
                         autoFetchMetadata = autoFetch
                         tmdbApiKey = key
                         store.setAutoFetchMetadata(autoFetch)
                         store.setTmdbApiKey(key)
-                        currentScreen = TvScreen.HOME
+                        tmdbStatus = ""
+                        tmdbStatusOk = null
+                        currentScreen = settingsReturnScreen
                     },
                     onClearCache = {
                         metadataRepo.clearCache()
@@ -574,7 +604,11 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         folderCoversVersion++
                         cacheSummary = metadataRepo.cacheSizeSummary()
                     },
-                    onBack = { currentScreen = TvScreen.HOME }
+                    onBack = {
+                        tmdbStatus = ""
+                        tmdbStatusOk = null
+                        currentScreen = settingsReturnScreen
+                    }
                 )
 
                 TvScreen.BROWSER -> {
@@ -609,10 +643,12 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                             if (src == null) null else store.getProgress("${src.id}:${entry.path}")
                         },
                         resumeCandidate = resumeCandidate,
+                        hasTmdbKey = tmdbApiKey.isNotBlank(),
                         editingEntry = editTargetEntry,
                         editCandidates = editCandidates,
                         editSearching = editSearching,
                         editSearched = editSearched,
+                        editSearchError = editSearchError,
                         onToggleVideoOnly = {
                             val next = !videoOnlyFilter
                             videoOnlyFilter = next
@@ -628,6 +664,14 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         onSearchCandidates = { q -> searchMetadataCandidates(q) },
                         onPickCandidate = { cand -> applyManualMetadata(cand) },
                         onResetOverride = { resetManualMetadata() },
+                        onOpenSettings = {
+                            dismissMetadataEditor()
+                            settingsReturnScreen = TvScreen.BROWSER
+                            tmdbStatus = ""
+                            tmdbStatusOk = null
+                            cacheSummary = metadataRepo.cacheSizeSummary()
+                            currentScreen = TvScreen.SETTINGS
+                        },
                         onDismissEdit = { dismissMetadataEditor() },
                         onBackToSources = {
                             resumeCandidate = null
@@ -1338,6 +1382,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         editCandidates = emptyList()
                         editSearching = false
                         editSearched = false
+                        editSearchError = null
                         return true
                     }
                     if (resumeCandidate != null) {
@@ -1347,7 +1392,13 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     navigateUpAction?.invoke() ?: run { currentScreen = TvScreen.HOME }
                     return true
                 }
-                TvScreen.SCANNER, TvScreen.ADD_SERVER, TvScreen.SETTINGS -> {
+                TvScreen.SETTINGS -> {
+                    tmdbStatus = ""
+                    tmdbStatusOk = null
+                    currentScreen = settingsReturnScreen
+                    return true
+                }
+                TvScreen.SCANNER, TvScreen.ADD_SERVER -> {
                     currentScreen = TvScreen.HOME
                     return true
                 }

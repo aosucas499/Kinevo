@@ -6,21 +6,22 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 
 ---
 
-## Qué incluye esta versión (v1.5.0)
+## Qué incluye esta versión (v1.5.1)
 
-- **Corrección manual de portada y nombre:** botón **Corregir** en la barra superior o **mantener pulsado OK** sobre cualquier vídeo para buscar manualmente y fijar la carátula y ficha correctas.
+- **Portadas e info desde `themoviedb.org` (TMDB):** búsqueda exclusiva en TMDB (`es-ES` con filtro por año, respaldo sin año y `en-US`), géneros en español y mejor coincidencia por título original, año y popularidad.
+- **Prueba de conexión TMDB en Ajustes:** introduce tu API Key v3 o token Bearer v4 gratuito (`themoviedb.org/settings/api`), comprueba la conexión al instante y vuelve directo a la carpeta donde estabas.
+- **Corrección manual de portada y nombre:** botón **Corregir** en la barra superior o **mantener pulsado OK** sobre cualquier vídeo para buscar manualmente en TMDB y fijar la carátula correcta.
 - **Vista Portadas / Lista:** alterna entre cuadrícula grande de 4 columnas y lista compacta con portada pequeña (`2:3`), info y sinopsis.
 - **Portadas permanentes:** almacena portadas y fichas en la memoria interna permanente (`filesDir`) con migración automática desde la caché anterior.
 - **Mosaico de carpeta:** muestra en cada carpeta hasta **4 portadas guardadas** de su interior en mosaico `2×2` (o 1 si solo hay una).
 - **Reproducción aleatoria en carpeta:** botón **Aleatorio** para crear una cola mezclada de la carpeta actual con avance automático y botón **Siguiente** en el reproductor.
 - **Filtro «Solo vídeos»:** botón en el explorador para ocultar carpetas y archivos que no sean vídeo dentro de la carpeta actual.
-- **Ajustes y TMDB opcional:** desde **Ajustes** en Inicio puedes desactivar la descarga de portadas, vaciar las portadas guardadas o añadir tu propia clave de **TMDB** solo en el televisor.
 - **Subtítulos visibles en HW Embed (`mediacodec_embed`):** renderiza en pantalla subtítulos integrados y externos (`.srt`, `.ass`, `.ssa`, `.vtt`) sobre el vídeo acelerado por hardware, respetando pista activa y retardo `±100 ms`.
 - **Selector de subtítulos de carpeta:** desde el botón **Subtítulos** puedes elegir manualmente cualquier subtítulo de la misma carpeta aunque no coincida exactamente con el nombre del vídeo.
 - **Corrección de bloqueo SMB al saltar en NAS (`0xc0000054`):** reutiliza un único manejador de solo lectura por vídeo con lecturas serializadas de 128 KB, reintentos con reconexión automática, respuesta HTTP `503` segura si el bloqueo persiste y limpieza automática del aviso al recuperarse.
 - **HW Embed (`mediacodec_embed`) predeterminado:** calibrado para reproducción directa en TCL C725, manteniendo **HW Copy** y **Software (CPU)** disponibles desde el botón **Vídeo**.
 - **Diálogo Reanudar con foco aislado:** al elegir un vídeo empezado, el mando selecciona directamente **Reanudar**, **Empezar de cero** o **Cancelar** sin mover la lista de atrás.
-- **Versión visible en pantalla:** en la esquina superior izquierda verás **`v1.5.0 · Explorador interno`** para confirmar al instante que tienes instalada la compilación correcta.
+- **Versión visible en pantalla:** en la esquina superior izquierda verás **`v1.5.1 · Explorador interno`** para confirmar al instante que tienes instalada la compilación correcta.
 - **Streaming real sin copia (`127.0.0.1` HTTP Range):** proxy local de 128 KB con acceso aleatorio real por *offset* en **NFSv3**, manejador compartido en **SMBv2/v3** y soporte de tamaño desconocido.
 - **Audio PCM universal + toggle eARC:** suena en cualquier TV/barra por defecto y permite activar *passthrough* **HDMI eARC** desde el panel **Audio**.
 
@@ -29,10 +30,10 @@ Su objetivo es sencillo: **explorar y reproducir directamente tus discos USB y s
 ## Descargar la APK lista para instalar
 
 1. Entra en la pestaña **Releases** de este repositorio en GitHub.
-2. Descarga el archivo `Kinevo-v1.5.0-android-tv-*.apk` más reciente.
+2. Descarga el archivo `Kinevo-v1.5.1-android-tv-*.apk` más reciente.
 3. Si deseas comprobar su integridad, verifica su firma con `SHA256SUMS.txt`.
 
-> Si al pulsar en tu TV todavía aparece un selector de exploradores externos, estás ejecutando una versión antigua. Desinstálala e instala la nueva **v1.5.0** desde **Releases**.
+> Si al pulsar en tu TV todavía aparece un selector de exploradores externos, estás ejecutando una versión antigua. Desinstálala e instala la nueva **v1.5.1** desde **Releases**.
 
 > La APK se compila **automáticamente** en GitHub Actions (`.github/workflows/build-apk.yml`) a partir de `android-tv/`, descargando `libmpv 0.4.1`, `smbj` y `nfs-client` desde **Maven Central** sin pasos manuales.
 
@@ -86,6 +87,6 @@ Al abrir Kinevo en Android TV 11 verás el botón **Conceder permiso** si aún n
 ## Generación automática en Releases
 
 `.github/workflows/build-apk.yml` se ejecuta automáticamente en cada:
-- **Push a `main`** → actualiza el Release **`v1.5.0`** con el número de versión leído de `android-tv/app/build.gradle.kts`.
-- **Etiqueta de versión** (`git tag v1.5.0 && git push origin v1.5.0`) → publica un Release oficial con esa etiqueta.
+- **Push a `main`** → actualiza el Release **`v1.5.1`** con el número de versión leído de `android-tv/app/build.gradle.kts`.
+- **Etiqueta de versión** (`git tag v1.5.1 && git push origin v1.5.1`) → publica un Release oficial con esa etiqueta.
 - **Ejecución manual** desde **Actions → Generar APK Android TV y publicar Release**.

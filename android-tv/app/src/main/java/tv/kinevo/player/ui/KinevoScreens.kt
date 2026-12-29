@@ -567,6 +567,10 @@ fun SettingsScreen(
     autoFetchMetadata: Boolean,
     initialTmdbKey: String,
     cacheSummary: String,
+    tmdbStatus: String,
+    tmdbStatusOk: Boolean?,
+    tmdbTesting: Boolean,
+    onTestTmdbKey: (String) -> Unit,
     onSave: (autoFetch: Boolean, tmdbKey: String) -> Unit,
     onClearCache: () -> Unit,
     onBack: () -> Unit
@@ -591,16 +595,16 @@ fun SettingsScreen(
             .background(OledBg)
             .padding(horizontal = 40.dp, vertical = 28.dp)
     ) {
-        Text("Ajustes de catálogo y portadas", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Ajustes de catálogo · themoviedb.org", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
-            "Por defecto Kinevo busca carátulas e info sin clave (iTunes España para películas y TVmaze para series).",
+            "Kinevo obtiene carátulas, año, género en español, puntuación y sinopsis directamente de themoviedb.org (TMDB).",
             color = TextMuted,
             fontSize = 13.sp
         )
         Spacer(Modifier.height(22.dp))
 
         TvCardRow(
-            title = if (autoFetch) "Búsqueda automática de portadas: Activada" else "Búsqueda automática de portadas: Desactivada",
+            title = if (autoFetch) "Búsqueda automática en TMDB: Activada" else "Búsqueda automática en TMDB: Desactivada",
             subtitle = "Descarga carátula, año, género y sinopsis y los guarda permanentemente en memoria interna.",
             badge = if (autoFetch) "SÍ" else "NO",
             onClick = { autoFetch = !autoFetch }
@@ -610,17 +614,30 @@ fun SettingsScreen(
         OutlinedTextField(
             value = tmdbKey,
             onValueChange = { tmdbKey = it },
-            label = { Text("Clave o token de TMDB (opcional, solo se guarda en este TV)") },
+            label = { Text("API Key v3 o token de lectura v4 de themoviedb.org (solo en este TV)") },
             singleLine = true,
             colors = fieldColors,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "Déjalo vacío para usar iTunes Search (ES) y TVmaze automáticamente sin cuenta.",
+            "Cuenta gratuita en themoviedb.org/settings/api · Se admiten tanto la clave API (v3) como el token Bearer (v4).",
             color = TextMuted,
             fontSize = 12.sp
         )
+
+        if (tmdbStatus.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = tmdbStatus,
+                color = when (tmdbStatusOk) {
+                    true -> Color(0xFF4ADE80)
+                    false -> Color(0xFFF87171)
+                    null -> AmberCinema
+                },
+                fontSize = 13.sp
+            )
+        }
 
         Spacer(Modifier.height(18.dp))
         TvCardRow(
@@ -642,7 +659,11 @@ fun SettingsScreen(
             TvActionButton(
                 text = "Guardar ajustes",
                 primary = true,
-                onClick = { onSave(autoFetch, tmdbKey.trim()) }
+                onClick = { onSave(autoFetch, tmdbKey.replace(Regex("\\s+"), "").trim()) }
+            )
+            TvActionButton(
+                text = if (tmdbTesting) "Probando…" else "Probar conexión TMDB",
+                onClick = { onTestTmdbKey(tmdbKey.replace(Regex("\\s+"), "").trim()) }
             )
             TvActionButton(text = "Volver", onClick = onBack)
         }
@@ -1174,13 +1195,16 @@ private fun TvPosterCard(
 private fun EditMetadataDialog(
     entry: BrowserEntry,
     currentMeta: MediaMetadata?,
+    hasTmdbKey: Boolean,
     candidates: List<MediaMetadata>,
     searching: Boolean,
     searched: Boolean,
+    searchError: String?,
     loadRemotePreview: suspend (String) -> Bitmap?,
     onSearch: (String) -> Unit,
     onPickCandidate: (MediaMetadata) -> Unit,
     onResetOverride: () -> Unit,
+    onOpenSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val parsedInitial = remember(entry.path) { MediaTitleParser.parse(entry.name) }
@@ -1257,11 +1281,39 @@ private fun EditMetadataDialog(
 
                 Spacer(Modifier.height(14.dp))
                 when {
+                    !hasTmdbKey -> Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Configura tu clave gratuita de themoviedb.org en Ajustes para buscar y fijar portadas exactas.",
+                            color = AmberCinema,
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        TvActionButton(
+                            text = "Abrir Ajustes de TMDB",
+                            primary = true,
+                            onClick = onOpenSettings
+                        )
+                    }
                     searching -> Box(
                         modifier = Modifier.fillMaxWidth().height(120.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("Buscando coincidencias…", color = TextMuted, fontSize = 14.sp)
+                        Text("Buscando en themoviedb.org…", color = TextMuted, fontSize = 14.sp)
+                    }
+                    !searchError.isNullOrBlank() -> Box(
+                        modifier = Modifier.fillMaxWidth().height(90.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = searchError,
+                            color = Color(0xFFF87171),
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
                     }
                     candidates.isEmpty() -> Box(
                         modifier = Modifier.fillMaxWidth().height(90.dp),
@@ -1269,9 +1321,9 @@ private fun EditMetadataDialog(
                     ) {
                         Text(
                             if (searched) {
-                                "Sin resultados para «$query». Prueba otro nombre o quita el año."
+                                "Sin resultados en TMDB para «$query». Prueba otro título o quita el año."
                             } else {
-                                "Pulsa «Buscar» para elegir manualmente la portada y el título correcto."
+                                "Pulsa «Buscar» para elegir manualmente la portada y ficha correcta en themoviedb.org."
                             },
                             color = TextMuted,
                             fontSize = 13.sp
@@ -1281,7 +1333,7 @@ private fun EditMetadataDialog(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 290.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(candidates, key = { "${it.source}-${it.title}-${it.year}-${it.posterUrl}" }) { cand ->
+                        items(candidates, key = { "${it.kind}-${it.title}-${it.year}-${it.posterUrl}" }) { cand ->
                             var previewBmp by remember(cand.posterUrl) { mutableStateOf<Bitmap?>(null) }
                             var rowFocused by remember { mutableStateOf(false) }
                             LaunchedEffect(cand.posterUrl) {
@@ -1401,10 +1453,12 @@ fun BrowserScreen(
     loadRemotePreview: suspend (String) -> Bitmap?,
     progressLookup: (BrowserEntry) -> PlaybackProgress?,
     resumeCandidate: Pair<BrowserEntry, PlaybackProgress>?,
+    hasTmdbKey: Boolean,
     editingEntry: BrowserEntry?,
     editCandidates: List<MediaMetadata>,
     editSearching: Boolean,
     editSearched: Boolean,
+    editSearchError: String?,
     onToggleVideoOnly: () -> Unit,
     onToggleListView: () -> Unit,
     onShuffleFolder: () -> Unit,
@@ -1412,6 +1466,7 @@ fun BrowserScreen(
     onSearchCandidates: (String) -> Unit,
     onPickCandidate: (MediaMetadata) -> Unit,
     onResetOverride: () -> Unit,
+    onOpenSettings: () -> Unit,
     onDismissEdit: () -> Unit,
     onBackToSources: () -> Unit,
     onGoUp: () -> Unit,
@@ -1474,6 +1529,12 @@ fun BrowserScreen(
                         primary = videoOnly && !hasVideosInFolder,
                         onClick = onToggleVideoOnly
                     )
+                    if (!hasTmdbKey) {
+                        TvActionButton(
+                            text = "TMDB",
+                            onClick = onOpenSettings
+                        )
+                    }
                     TvActionButton(text = "Fuentes", onClick = onBackToSources)
                     TvActionButton(text = "Subir", onClick = onGoUp)
                     TvActionButton(text = "Actualizar", onClick = onRefresh)
@@ -1563,7 +1624,11 @@ fun BrowserScreen(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = meta?.overview?.takeIf { it.isNotBlank() }
-                                ?: "Archivo: ${activePreview.name} · Mantén OK o pulsa Corregir para editar portada",
+                                ?: if (!hasTmdbKey) {
+                                    "Sin clave de themoviedb.org · Pulsa «TMDB» arriba para configurarla y descargar portadas."
+                                } else {
+                                    "Archivo: ${activePreview.name} · Mantén OK o pulsa Corregir para editar portada"
+                                },
                             color = TextMuted,
                             fontSize = 12.sp,
                             maxLines = 2,
@@ -1724,13 +1789,16 @@ fun BrowserScreen(
             EditMetadataDialog(
                 entry = editingEntry,
                 currentMeta = metadataMap[editingEntry.path],
+                hasTmdbKey = hasTmdbKey,
                 candidates = editCandidates,
                 searching = editSearching,
                 searched = editSearched,
+                searchError = editSearchError,
                 loadRemotePreview = loadRemotePreview,
                 onSearch = onSearchCandidates,
                 onPickCandidate = onPickCandidate,
                 onResetOverride = onResetOverride,
+                onOpenSettings = onOpenSettings,
                 onDismiss = onDismissEdit
             )
         }

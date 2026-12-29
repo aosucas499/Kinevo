@@ -125,10 +125,11 @@ class KinevoStore(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_FETCH_META, enabled).apply()
     }
 
-    fun getTmdbApiKey(): String = prefs.getString(KEY_TMDB_API, "") ?: ""
+    fun getTmdbApiKey(): String =
+        (prefs.getString(KEY_TMDB_API, "") ?: "").replace(Regex("\\s+"), "").trim()
 
     fun setTmdbApiKey(apiKey: String) {
-        prefs.edit().putString(KEY_TMDB_API, apiKey.trim()).apply()
+        prefs.edit().putString(KEY_TMDB_API, apiKey.replace(Regex("\\s+"), "").trim()).apply()
     }
 
     companion object {
