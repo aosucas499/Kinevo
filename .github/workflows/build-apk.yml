@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Etiqueta del Release (ej. v1.5.1). Déjalo vacío para usar la versión de Gradle.'
+        description: 'Etiqueta del Release (ej. v1.6.0). Déjalo vacío para usar la versión de Gradle.'
         required: false
         type: string
         default: ''
@@ -41,7 +41,7 @@ jobs:
         working-directory: .
         run: |
           APP_VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' android-tv/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')"
-          APP_VERSION="${APP_VERSION:-1.5.1}"
+          APP_VERSION="${APP_VERSION:-1.6.0}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version_tag }}" ]]; then
             TAG="${{ inputs.version_tag }}"
             RELEASE_NAME="Kinevo Android TV ${TAG}"
@@ -154,12 +154,13 @@ jobs:
           body: |
             ## Kinevo v${{ steps.meta.outputs.app_version }} para Android TV (TCL C725)
 
-            **Búsqueda y portadas en español con `themoviedb.org` (TMDB) + prueba de clave, corrección manual, vista Lista/Portadas, mosaicos de carpeta y reproducción aleatoria.** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
+            **Portadas e información 100 % gratuitas sin clave API: lectura local `.nfo`/pósters (Jellyfin/Kodi) + `Cinemeta`, `IMDb` y `Wikipedia ES` (respaldo en inglés).** Compilación automática verificada en CI con `dev.jdtech.mpv:libmpv:0.4.1`, `smbj` y `nfs-client`.
 
             ### Novedades v${{ steps.meta.outputs.app_version }}
-            - **Cambio completo a themoviedb.org (TMDB):** sustituye iTunes/TVmaze por búsqueda directa en TMDB (`es-ES` con respaldo sin año y `en-US`), mapeo de géneros en español, puntuación por título original/año/popularidad y actualización automática de fichas antiguas no fijadas.
-            - **Prueba de clave en Ajustes:** admite tanto **API Key v3** como **token Bearer v4** de `themoviedb.org/settings/api`, limpia espacios al pegar e incluye botón **Probar conexión TMDB** y acceso directo **TMDB** desde el explorador y el diálogo **Corregir**.
-            - **Corrección manual + almacenamiento permanente:** pulsa **Corregir** o mantén pulsado **OK** para elegir manualmente la portada exacta; todo se guarda en `filesDir` sin borrarse.
+            - **Sin claves API ni registro:** elimina el requisito de clave TMDB y lee primero archivos locales `.nfo` y pósters (`poster.jpg`, `folder.jpg`, `cover.jpg` o `<nombre>.jpg`) junto a cada vídeo en USB, SMB y NFS.
+            - **Búsqueda gratuita inteligente:** cuando faltan archivos locales, consulta automáticamente **Cinemeta**, **IMDb Suggestion** y **Wikipedia ES** (priorizando sinopsis en español con respaldo en inglés si falta artículo en español), más **TVmaze** como último respaldo para series.
+            - **Conservación de fichas manuales:** reemplaza únicamente las fichas automáticas antiguas y mantiene intactas todas las correcciones manuales fijadas por el usuario (`manualOverride = true`).
+            - **Corrección manual + almacenamiento permanente:** pulsa **Corregir** o mantén pulsado **OK** para buscar sin clave y fijar la portada exacta; todo se guarda en `filesDir` sin borrarse.
             - **Vista Portadas / Lista, mosaicos y aleatorio:** incluye lista compacta con miniaturas `2:3`, mosaico `2×2` de hasta 4 portadas en cada carpeta y cola **Aleatorio** con avance automático y botón **Siguiente**.
             - **Incluye todo lo anterior:** filtro **Solo vídeos**, subtítulos visibles en `HW Embed`, selector de subtítulos de carpeta, manejador SMB único con reintentos, foco en **Reanudar**, flechas **±10 s** y barra rápida **±5 min**.
 

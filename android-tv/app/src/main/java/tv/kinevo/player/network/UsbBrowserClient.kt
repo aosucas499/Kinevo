@@ -93,14 +93,16 @@ object UsbBrowserClient {
             val isDir = file.isDirectory
             val isVid = !isDir && MediaFormats.isVideo(file.name)
             val isSub = !isDir && MediaFormats.isSubtitle(file.name)
-            if (!isDir && !isVid && !isSub) return@mapNotNull null
+            val isSidecar = !isDir && MediaFormats.isMetadataSidecar(file.name)
+            if (!isDir && !isVid && !isSub && !isSidecar) return@mapNotNull null
             BrowserEntry(
                 name = file.name,
                 path = file.absolutePath,
                 isDirectory = isDir,
                 sizeBytes = if (isDir) 0L else file.length(),
                 isVideo = isVid,
-                isSubtitle = isSub
+                isSubtitle = isSub,
+                isMetadataSidecar = isSidecar
             )
         }.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
     }

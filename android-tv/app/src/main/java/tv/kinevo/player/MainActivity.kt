@@ -59,7 +59,9 @@ import kotlinx.coroutines.withContext
 import tv.kinevo.player.engine.KinevoMpvEngine
 import tv.kinevo.player.metadata.MediaMetadata
 import tv.kinevo.player.metadata.MediaMetadataRepository
+import tv.kinevo.player.metadata.NfoParser
 import tv.kinevo.player.network.BrowserEntry
+import tv.kinevo.player.network.CloseableByteReader
 import tv.kinevo.player.network.DiscoveredHost
 import tv.kinevo.player.network.LanScanner
 import tv.kinevo.player.network.LocalRangeProxy
@@ -84,6 +86,7 @@ import tv.kinevo.player.ui.TextMuted
 import tv.kinevo.player.ui.TvActionButton
 import tv.kinevo.player.ui.TvCardRow
 import tv.kinevo.player.ui.TvSeekBar
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 private enum class TvScreen { HOME, SCANNER, ADD_SERVER, SETTINGS, BROWSER, PLAYER }
@@ -103,8 +106,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var metadataRepo: MediaMetadataRepository
 
     private var currentScreen by mutableStateOf(TvScreen.HOME)
-    private var settingsReturnScreen by mutableStateOf(TvScreen.HOME)
-    private var appVersion by mutableStateOf("1.5.1")
+    private var appVersion by mutableStateOf("1.6.0")
     private var hasStorageAccess by mutableStateOf(true)
     private var storageNotice by mutableStateOf<String?>(null)
     private var usbVolumes by mutableStateOf<List<UsbVolume>>(emptyList())
@@ -112,10 +114,6 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var videoOnlyFilter by mutableStateOf(false)
     private var listViewMode by mutableStateOf(false)
     private var autoFetchMetadata by mutableStateOf(true)
-    private var tmdbApiKey by mutableStateOf("")
-    private var tmdbStatus by mutableStateOf("")
-    private var tmdbStatusOk by mutableStateOf<Boolean?>(null)
-    private var tmdbTesting by mutableStateOf(false)
     private var cacheSummary by mutableStateOf("")
     private var metadataMap by mutableStateOf<Map<String, MediaMetadata>>(emptyMap())
     private var folderCoversVersion by mutableIntStateOf(0)
@@ -182,15 +180,14 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         appVersion = runCatching {
             @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.5.1"
-        }.getOrDefault("1.5.1")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.0"
+        }.getOrDefault("1.6.0")
 
         refreshStorageState()
         servers = store.loadServers()
         videoOnlyFilter = store.isVideoOnlyFilter()
         listViewMode = store.isListViewMode()
         autoFetchMetadata = store.isAutoFetchMetadata()
-        tmdbApiKey = store.getTmdbApiKey()
         cacheSummary = metadataRepo.cacheSizeSummary()
 
         // Soporte si el usuario abre un vídeo directamente desde otro lugar
@@ -360,7 +357,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 editSearched = true
                 editSearchError = null
                 scope.launch {
-                    val result = metadataRepo.searchCandidates(trimmed, tmdbApiKey)
+                    val result = metadataRepo.searchCandidates(trimmed)
                     editCandidates = result.items
                     editSearchError = result.error
                     editSearching = false
@@ -395,7 +392,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 dismissMetadataEditor()
                 if (autoFetchMetadata) {
                     scope.launch {
-                        val fetched = metadataRepo.fetchMetadataForFile(target.name, tmdbApiKey)
+                        val fetched = metadataRepo.fetchMetadataForFile(target.name, allowOnline = true)
                         if (fetched != null) {
                             val nextMap = metadataMap + (target.path to fetched)
                             metadataMap = nextMap
@@ -461,9 +458,10 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
             }
 
-            // Carga progresiva de portadas permanentes sin bloquear el listado de la carpeta
-            LaunchedEffect(currentScreen, browserSiblings, autoFetchMetadata, tmdbApiKey) {
+            // Carga progresiva: 1) caché permanente, 2) .nfo/póster locales, 3) búsqueda gratuita sin clave
+            LaunchedEffect(currentScreen, browserSiblings, autoFetchMetadata) {
                 if (currentScreen != TvScreen.BROWSER) return@LaunchedEffect
+                val src = activeSource
                 val videos = browserSiblings.filter { it.isVideo }
                 if (videos.isEmpty()) {
                     metadataMap = emptyMap()
@@ -476,13 +474,38 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
                 metadataMap = initial
                 syncCurrentFolderCovers(initial)
-                if (!autoFetchMetadata) return@LaunchedEffect
 
                 videos.forEach { entry ->
+                    if (metadataRepo.hasManualOverride(entry.name)) return@forEach
                     val existing = metadataMap[entry.path]
-                    val needsTmdbUpgrade = existing?.manualOverride != true && tmdbApiKey.isNotBlank() && existing?.source != "TMDB"
-                    if (existing == null || needsTmdbUpgrade) {
-                        val fetched = metadataRepo.fetchMetadataForFile(entry.name, tmdbApiKey)
+                    val nfoEntry = MediaFormats.findMatchingNfo(entry.name, browserSiblings, videos.size)
+                    val posterEntry = MediaFormats.findMatchingPoster(entry.name, browserSiblings, videos.size)
+
+                    if ((nfoEntry != null || posterEntry != null) && existing?.source != "Local" && src != null) {
+                        val localResult = withContext(Dispatchers.IO) {
+                            val nfoBytes = nfoEntry?.let { readSidecarBytes(src, it, 256 * 1024) }
+                            val posterBytes = posterEntry?.let { readSidecarBytes(src, it, 4 * 1024 * 1024) }
+                            val parsedNfo = nfoBytes?.let { NfoParser.parse(it) }
+                            Triple(parsedNfo, posterBytes, nfoBytes != null || posterBytes != null)
+                        }
+                        if (localResult.third) {
+                            val saved = metadataRepo.saveLocalMetadata(
+                                fileName = entry.name,
+                                nfo = localResult.first,
+                                localPosterBytes = localResult.second,
+                                allowOnlineFallback = autoFetchMetadata
+                            )
+                            if (saved != null) {
+                                val nextMap = metadataMap + (entry.path to saved)
+                                metadataMap = nextMap
+                                syncCurrentFolderCovers(nextMap)
+                                return@forEach
+                            }
+                        }
+                    }
+
+                    if (autoFetchMetadata && metadataRepo.needsUpgrade(existing)) {
+                        val fetched = metadataRepo.fetchMetadataForFile(entry.name, allowOnline = true)
                         if (fetched != null) {
                             val nextMap = metadataMap + (entry.path to fetched)
                             metadataMap = nextMap
@@ -530,9 +553,6 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         currentScreen = TvScreen.ADD_SERVER
                     },
                     onOpenSettings = {
-                        settingsReturnScreen = TvScreen.HOME
-                        tmdbStatus = ""
-                        tmdbStatusOk = null
                         cacheSummary = metadataRepo.cacheSizeSummary()
                         currentScreen = TvScreen.SETTINGS
                     }
@@ -571,32 +591,11 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
                 TvScreen.SETTINGS -> SettingsScreen(
                     autoFetchMetadata = autoFetchMetadata,
-                    initialTmdbKey = tmdbApiKey,
                     cacheSummary = cacheSummary,
-                    tmdbStatus = tmdbStatus,
-                    tmdbStatusOk = tmdbStatusOk,
-                    tmdbTesting = tmdbTesting,
-                    onTestTmdbKey = { rawKey ->
-                        if (!tmdbTesting) {
-                            tmdbTesting = true
-                            tmdbStatus = "Comprobando conexión con themoviedb.org…"
-                            tmdbStatusOk = null
-                            scope.launch {
-                                val (ok, msg) = metadataRepo.testTmdbKey(rawKey)
-                                tmdbStatusOk = ok
-                                tmdbStatus = msg
-                                tmdbTesting = false
-                            }
-                        }
-                    },
-                    onSave = { autoFetch, key ->
+                    onSave = { autoFetch ->
                         autoFetchMetadata = autoFetch
-                        tmdbApiKey = key
                         store.setAutoFetchMetadata(autoFetch)
-                        store.setTmdbApiKey(key)
-                        tmdbStatus = ""
-                        tmdbStatusOk = null
-                        currentScreen = settingsReturnScreen
+                        currentScreen = TvScreen.HOME
                     },
                     onClearCache = {
                         metadataRepo.clearCache()
@@ -604,11 +603,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         folderCoversVersion++
                         cacheSummary = metadataRepo.cacheSizeSummary()
                     },
-                    onBack = {
-                        tmdbStatus = ""
-                        tmdbStatusOk = null
-                        currentScreen = settingsReturnScreen
-                    }
+                    onBack = { currentScreen = TvScreen.HOME }
                 )
 
                 TvScreen.BROWSER -> {
@@ -643,7 +638,6 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                             if (src == null) null else store.getProgress("${src.id}:${entry.path}")
                         },
                         resumeCandidate = resumeCandidate,
-                        hasTmdbKey = tmdbApiKey.isNotBlank(),
                         editingEntry = editTargetEntry,
                         editCandidates = editCandidates,
                         editSearching = editSearching,
@@ -664,14 +658,6 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                         onSearchCandidates = { q -> searchMetadataCandidates(q) },
                         onPickCandidate = { cand -> applyManualMetadata(cand) },
                         onResetOverride = { resetManualMetadata() },
-                        onOpenSettings = {
-                            dismissMetadataEditor()
-                            settingsReturnScreen = TvScreen.BROWSER
-                            tmdbStatus = ""
-                            tmdbStatusOk = null
-                            cacheSummary = metadataRepo.cacheSizeSummary()
-                            currentScreen = TvScreen.SETTINGS
-                        },
                         onDismissEdit = { dismissMetadataEditor() },
                         onBackToSources = {
                             resumeCandidate = null
@@ -1393,9 +1379,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     return true
                 }
                 TvScreen.SETTINGS -> {
-                    tmdbStatus = ""
-                    tmdbStatusOk = null
-                    currentScreen = settingsReturnScreen
+                    currentScreen = TvScreen.HOME
                     return true
                 }
                 TvScreen.SCANNER, TvScreen.ADD_SERVER -> {
@@ -1406,6 +1390,61 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    private fun readSidecarBytes(source: ActiveSource, entry: BrowserEntry, maxBytes: Int): ByteArray? {
+        if (entry.sizeBytes > maxBytes.toLong()) return null
+        return runCatching {
+            when (source.protocol) {
+                SourceProtocol.USB -> {
+                    val file = File(entry.path)
+                    if (!file.exists() || !file.isFile || file.length() > maxBytes.toLong()) return null
+                    file.inputStream().use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) return null
+                            out.write(buf, 0, read)
+                        }
+                        if (total == 0) null else out.toByteArray()
+                    }
+                }
+                SourceProtocol.SMB -> {
+                    val srv = source.server ?: return null
+                    SmbBrowserClient.createStreamSource(srv, entry).use { src ->
+                        if (src.length > maxBytes.toLong()) return null
+                        val limit = if (src.length > 0L) src.length else maxBytes.toLong()
+                        src.openRange(0L, limit).use { reader -> readUpTo(reader, maxBytes) }
+                    }
+                }
+                SourceProtocol.NFS -> {
+                    val srv = source.server ?: return null
+                    NfsBrowserClient.createStreamSource(srv, entry).use { src ->
+                        if (src.length > maxBytes.toLong()) return null
+                        val limit = if (src.length > 0L) src.length else maxBytes.toLong()
+                        src.openRange(0L, limit).use { reader -> readUpTo(reader, maxBytes) }
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun readUpTo(reader: CloseableByteReader, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = reader.read(buf, 0, buf.size)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return if (total == 0) null else out.toByteArray()
     }
 
     override fun onDestroy() {

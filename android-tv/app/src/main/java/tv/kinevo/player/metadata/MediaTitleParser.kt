@@ -12,7 +12,8 @@ data class ParsedMediaQuery(
 
 /**
  * Limpia nombres de archivo típicos de descargas para mejorar los aciertos en
- * iTunes Search, TVmaze y TMDB sin depender de bibliotecas externas.
+ * catálogos públicos sin clave API (Cinemeta, IMDb, Wikipedia ES y TVmaze) sin
+ * depender de bibliotecas externas.
  */
 object MediaTitleParser {
 

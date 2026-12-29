@@ -125,18 +125,10 @@ class KinevoStore(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_FETCH_META, enabled).apply()
     }
 
-    fun getTmdbApiKey(): String =
-        (prefs.getString(KEY_TMDB_API, "") ?: "").replace(Regex("\\s+"), "").trim()
-
-    fun setTmdbApiKey(apiKey: String) {
-        prefs.edit().putString(KEY_TMDB_API, apiKey.replace(Regex("\\s+"), "").trim()).apply()
-    }
-
     companion object {
         private const val KEY_SERVERS = "favorite_servers_json"
         private const val KEY_VIDEO_ONLY = "browser_video_only"
         private const val KEY_LIST_VIEW = "browser_list_view"
         private const val KEY_AUTO_FETCH_META = "meta_auto_fetch"
-        private const val KEY_TMDB_API = "meta_tmdb_api_key"
     }
 }

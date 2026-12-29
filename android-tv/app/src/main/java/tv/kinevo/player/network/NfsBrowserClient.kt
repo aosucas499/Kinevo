@@ -35,7 +35,8 @@ object NfsBrowserClient {
             val isDir = file.isDirectory
             val isVid = !isDir && MediaFormats.isVideo(name)
             val isSub = !isDir && MediaFormats.isSubtitle(name)
-            if (!isDir && !isVid && !isSub) return@mapNotNull null
+            val isSidecar = !isDir && MediaFormats.isMetadataSidecar(name)
+            if (!isDir && !isVid && !isSub && !isSidecar) return@mapNotNull null
             val base = normalizePath(relativePath).trimEnd('/')
             val childPath = if (base.isEmpty()) "/$name" else "$base/$name"
             BrowserEntry(
@@ -44,7 +45,8 @@ object NfsBrowserClient {
                 isDirectory = isDir,
                 sizeBytes = if (isDir) 0L else runCatching { file.length() }.getOrDefault(0L),
                 isVideo = isVid,
-                isSubtitle = isSub
+                isSubtitle = isSub,
+                isMetadataSidecar = isSidecar
             )
         }.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
     }

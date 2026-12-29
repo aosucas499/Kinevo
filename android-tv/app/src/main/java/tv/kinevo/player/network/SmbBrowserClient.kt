@@ -93,7 +93,8 @@ object SmbBrowserClient {
                         val isDir = (info.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
                         val isVid = !isDir && MediaFormats.isVideo(name)
                         val isSub = !isDir && MediaFormats.isSubtitle(name)
-                        if (!isDir && !isVid && !isSub) return@mapNotNull null
+                        val isSidecar = !isDir && MediaFormats.isMetadataSidecar(name)
+                        if (!isDir && !isVid && !isSub && !isSidecar) return@mapNotNull null
                         val childPath = if (cleanDir.isEmpty()) name else "$cleanDir\\$name"
                         BrowserEntry(
                             name = name,
@@ -101,7 +102,8 @@ object SmbBrowserClient {
                             isDirectory = isDir,
                             sizeBytes = if (isDir) 0L else info.endOfFile,
                             isVideo = isVid,
-                            isSubtitle = isSub
+                            isSubtitle = isSub,
+                            isMetadataSidecar = isSidecar
                         )
                     }.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
                 }

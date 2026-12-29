@@ -18,7 +18,6 @@ import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.log10
 
 data class MediaMetadata(
     val cacheKey: String,
@@ -33,7 +32,8 @@ data class MediaMetadata(
     val source: String = "",
     val fetchedAt: Long = 0L,
     val notFound: Boolean = false,
-    val manualOverride: Boolean = false
+    val manualOverride: Boolean = false,
+    val externalId: String = "" // ej. tt0133093 (IMDb ID para enriquecer detalles y Wikipedia ES)
 )
 
 data class MetadataSearchResult(
@@ -42,13 +42,17 @@ data class MetadataSearchResult(
 )
 
 /**
- * Repositorio permanente de portadas e información en español mediante themoviedb.org (TMDB):
- * - Guarda fichas, mosaicos de carpeta y pósters en filesDir (no en cacheDir) para que
- *   Android TV no los borre automáticamente.
- * - Soporta tanto API Key v3 (32 caracteres) como token de lectura v4 (Bearer JWT).
- * - Busca primero en español (es-ES) con filtro de año y respaldo sin año / en-US.
- * - Mapea géneros en español y puntúa por título normalizado, título original, año y popularidad.
- * - Permite correcciones manuales fijas que nunca se sobrescriben.
+ * Repositorio permanente de portadas e información 100 % sin clave API:
+ * 1) Fichas manuales fijadas por el usuario (manualOverride = true, nunca se sobrescriben).
+ * 2) Archivos locales de Jellyfin / Kodi / TinyMediaManager (.nfo + poster.jpg / folder.jpg).
+ * 3) Búsqueda pública gratuita sin clave:
+ *    - Cinemeta (catálogo y metadatos completos con póster vertical, nota IMDb, géneros y sinopsis).
+ *    - IMDb Suggestion (muy buena cobertura de títulos en español y respaldo de pósters).
+ *    - Wikipedia ES (sinopsis en español filtrada estrictamente a artículos de cine/series,
+ *      con respaldo en inglés desde Cinemeta si no existe artículo en español).
+ *    - TVmaze como último respaldo solo para series.
+ *
+ * Guarda todo en filesDir (no cacheDir) para que Android TV no borre las portadas.
  */
 class MediaMetadataRepository(context: Context) {
 
@@ -61,6 +65,7 @@ class MediaMetadataRepository(context: Context) {
     private val networkSlots = Semaphore(2)
     private val combiningMarksRegex = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val whitespaceRegex = Regex("\\s+")
+    private val htmlRegex = Regex("<[^>]+>")
 
     private val memoryIndex = mutableMapOf<String, MediaMetadata>()
     private val folderCovers = mutableMapOf<String, List<String>>()
@@ -123,7 +128,8 @@ class MediaMetadataRepository(context: Context) {
                         source = obj.optString("source", ""),
                         fetchedAt = obj.optLong("fetchedAt", 0L),
                         notFound = obj.optBoolean("notFound", false),
-                        manualOverride = obj.optBoolean("manualOverride", false)
+                        manualOverride = obj.optBoolean("manualOverride", false),
+                        externalId = obj.optString("externalId", "")
                     )
                 }
             }
@@ -169,6 +175,7 @@ class MediaMetadataRepository(context: Context) {
                     .put("fetchedAt", m.fetchedAt)
                     .put("notFound", m.notFound)
                     .put("manualOverride", m.manualOverride)
+                    .put("externalId", m.externalId)
                 root.put(k, obj)
             }
             indexFile.writeText(root.toString())
@@ -190,6 +197,20 @@ class MediaMetadataRepository(context: Context) {
     private fun overrideKeyForFile(fileName: String): String {
         val norm = fileName.trim().lowercase(Locale.ROOT)
         return "ov_${sha256Short(norm)}"
+    }
+
+    fun hasManualOverride(fileName: String): Boolean {
+        val ovKey = overrideKeyForFile(fileName)
+        return synchronized(indexLock) {
+            val m = memoryIndex[ovKey]
+            m != null && m.manualOverride && !m.notFound
+        }
+    }
+
+    fun needsUpgrade(meta: MediaMetadata?): Boolean {
+        if (meta == null) return true
+        if (meta.manualOverride) return false
+        return meta.source !in CURRENT_SOURCES
     }
 
     fun getCached(fileName: String): MediaMetadata? {
@@ -272,9 +293,14 @@ class MediaMetadataRepository(context: Context) {
     fun cacheSizeSummary(): String {
         val count = synchronized(indexLock) { memoryIndex.values.count { !it.notFound } }
         val manualCount = synchronized(indexLock) { memoryIndex.values.count { it.manualOverride && !it.notFound } }
+        val localCount = synchronized(indexLock) { memoryIndex.values.count { it.source == "Local" && !it.notFound } }
         val bytes = posterDir.listFiles()?.sumOf { it.length() } ?: 0L
         val mb = bytes / (1024.0 * 1024.0)
-        val extra = if (manualCount > 0) " ($manualCount fijas)" else ""
+        val details = buildList {
+            if (localCount > 0) add("$localCount locales")
+            if (manualCount > 0) add("$manualCount fijas")
+        }.joinToString(", ")
+        val extra = if (details.isNotBlank()) " ($details)" else ""
         return "$count fichas guardadas$extra · ${"%.1f".format(mb)} MB permanentes"
     }
 
@@ -290,30 +316,97 @@ class MediaMetadataRepository(context: Context) {
         posterDir.listFiles()?.forEach { runCatching { it.delete() } }
     }
 
-    private fun normalizeKey(raw: String): String =
-        raw.replace(whitespaceRegex, "").trim()
+    /**
+     * Guarda una ficha leída desde archivos locales .nfo / póster compañero (Jellyfin/Kodi).
+     * Nunca sobrescribe una corrección manual fijada por el usuario.
+     */
+    suspend fun saveLocalMetadata(
+        fileName: String,
+        nfo: ParsedNfo?,
+        localPosterBytes: ByteArray?,
+        allowOnlineFallback: Boolean
+    ): MediaMetadata? = withContext(Dispatchers.IO) {
+        if (hasManualOverride(fileName)) return@withContext getCached(fileName)
+        if (nfo == null && localPosterBytes == null) return@withContext null
 
-    suspend fun testTmdbKey(rawKey: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val key = normalizeKey(rawKey)
-        if (key.isBlank()) {
-            return@withContext false to "Introduce tu API Key v3 o token de lectura v4 de themoviedb.org."
+        val parsed = MediaTitleParser.parse(fileName)
+        val key = MediaTitleParser.cacheKeyFor(parsed)
+        val now = System.currentTimeMillis()
+
+        val savedPosterPath = if (localPosterBytes != null && localPosterBytes.isNotEmpty()) {
+            savePosterBytesToDisk(key, localPosterBytes)
+        } else {
+            ""
         }
-        val (url, headers) = buildTmdbAuth(
-            path = if (isBearerToken(key)) "/3/authentication" else "/3/configuration",
-            queryParams = emptyMap(),
-            key = key
+
+        // Si tenemos póster local y título en .nfo, queda completo al instante sin salir a internet
+        if (nfo != null && savedPosterPath.isNotBlank()) {
+            val meta = MediaMetadata(
+                cacheKey = key,
+                title = nfo.title.ifBlank { parsed.title },
+                year = nfo.year ?: parsed.year,
+                kind = nfo.kind,
+                genre = nfo.genre,
+                rating = nfo.rating,
+                overview = nfo.overview,
+                posterUrl = "",
+                posterPath = savedPosterPath,
+                source = "Local",
+                fetchedAt = now,
+                notFound = false,
+                manualOverride = false
+            )
+            bitmapCache.remove(savedPosterPath)
+            synchronized(indexLock) {
+                memoryIndex[key] = meta
+                persistIndexLocked()
+            }
+            return@withContext meta
+        }
+
+        // Si falta póster o falta .nfo, combinamos lo local con la búsqueda gratuita sin clave
+        var online: MediaMetadata? = null
+        if (allowOnlineFallback) {
+            val lookupQuery = ParsedMediaQuery(
+                title = nfo?.title?.ifBlank { parsed.title } ?: parsed.title,
+                year = nfo?.year ?: parsed.year,
+                isSeries = nfo?.kind == "tv" || parsed.isSeries
+            )
+            online = fetchOnlineNoKey(key, lookupQuery)
+        }
+
+        val finalPosterPath = when {
+            savedPosterPath.isNotBlank() -> savedPosterPath
+            online?.posterUrl?.isNotBlank() == true -> downloadPosterToDisk(key, online.posterUrl, forceOverwrite = true)
+            else -> ""
+        }
+        val finalMeta = MediaMetadata(
+            cacheKey = key,
+            title = nfo?.title?.ifBlank { online?.title.orEmpty() }?.ifBlank { parsed.title }
+                ?: online?.title?.ifBlank { parsed.title }
+                ?: parsed.title,
+            year = nfo?.year ?: online?.year ?: parsed.year,
+            kind = nfo?.kind ?: online?.kind ?: if (parsed.isSeries) "tv" else "movie",
+            genre = nfo?.genre?.ifBlank { online?.genre.orEmpty() } ?: online?.genre.orEmpty(),
+            rating = nfo?.rating ?: online?.rating,
+            overview = nfo?.overview?.ifBlank { online?.overview.orEmpty() } ?: online?.overview.orEmpty(),
+            posterUrl = online?.posterUrl.orEmpty(),
+            posterPath = finalPosterPath,
+            source = if (nfo != null || savedPosterPath.isNotBlank()) "Local" else (online?.source.orEmpty()),
+            fetchedAt = now,
+            notFound = false,
+            manualOverride = false,
+            externalId = online?.externalId.orEmpty()
         )
-        val resp = httpGetWithStatus(url, headers)
-        when {
-            resp.code in 200..299 -> true to "Conexión correcta con themoviedb.org."
-            resp.code == 401 -> false to "Clave o token inválido (HTTP 401). Revísalo en themoviedb.org/settings/api."
-            resp.code == 429 -> false to "Demasiadas peticiones (HTTP 429). Espera unos segundos y reintenta."
-            resp.code == 0 -> false to "Sin conexión con themoviedb.org. Comprueba la red del televisor."
-            else -> false to "TMDB respondió HTTP ${resp.code}."
+        if (finalPosterPath.isNotBlank()) bitmapCache.remove(finalPosterPath)
+        synchronized(indexLock) {
+            memoryIndex[key] = finalMeta
+            persistIndexLocked()
         }
+        finalMeta
     }
 
-    suspend fun fetchMetadataForFile(fileName: String, rawTmdbKey: String): MediaMetadata? =
+    suspend fun fetchMetadataForFile(fileName: String, allowOnline: Boolean): MediaMetadata? =
         withContext(Dispatchers.IO) {
             val ovKey = overrideKeyForFile(fileName)
             val manual = synchronized(indexLock) { memoryIndex[ovKey] }
@@ -333,9 +426,6 @@ class MediaMetadataRepository(context: Context) {
                 return@withContext manual
             }
 
-            val tmdbKey = normalizeKey(rawTmdbKey)
-            if (tmdbKey.isBlank()) return@withContext null
-
             val parsed = MediaTitleParser.parse(fileName)
             if (parsed.title.length < 2) return@withContext null
             val key = MediaTitleParser.cacheKeyFor(parsed)
@@ -344,9 +434,9 @@ class MediaMetadataRepository(context: Context) {
             val cached = synchronized(indexLock) { memoryIndex[key] }
             if (cached != null) {
                 val hasPoster = cached.posterPath.isNotBlank() && File(cached.posterPath).exists()
-                val needsTmdbUpgrade = cached.source != "TMDB"
+                val shouldUpgrade = needsUpgrade(cached)
                 if (!cached.notFound) {
-                    if (!needsTmdbUpgrade) {
+                    if (!shouldUpgrade) {
                         if (hasPoster || cached.posterUrl.isBlank()) return@withContext cached
                         val restored = downloadPosterToDisk(key, cached.posterUrl)
                         val updated = cached.copy(posterPath = restored)
@@ -356,21 +446,18 @@ class MediaMetadataRepository(context: Context) {
                         }
                         return@withContext updated
                     }
-                } else if (now - cached.fetchedAt < NEGATIVE_TTL_MS && !needsTmdbUpgrade) {
+                } else if (now - cached.fetchedAt < NEGATIVE_TTL_MS && !shouldUpgrade) {
                     return@withContext null
                 }
             }
 
+            if (!allowOnline) return@withContext cached?.takeUnless { it.notFound }
+
             networkSlots.withPermit {
-                val searchRes = searchTmdbAuto(key, parsed, tmdbKey)
-                if (searchRes.error != null) {
-                    // No guardar fallo negativo ante errores de red o clave inválida
-                    return@withContext null
-                }
-                val best = searchRes.items.firstOrNull()
+                val best = fetchOnlineNoKey(key, parsed)
                 if (best != null) {
                     val savedPath = if (best.posterUrl.isNotBlank()) {
-                        downloadPosterToDisk(key, best.posterUrl, forceOverwrite = cached?.source != "TMDB")
+                        downloadPosterToDisk(key, best.posterUrl, forceOverwrite = needsUpgrade(cached))
                     } else {
                         ""
                     }
@@ -382,38 +469,16 @@ class MediaMetadataRepository(context: Context) {
                     }
                     finalMeta
                 } else {
-                    val miss = MediaMetadata(
-                        cacheKey = key,
-                        title = parsed.title,
-                        year = parsed.year,
-                        kind = if (parsed.isSeries) "tv" else "movie",
-                        source = "TMDB",
-                        fetchedAt = now,
-                        notFound = true,
-                        manualOverride = false
-                    )
-                    synchronized(indexLock) {
-                        memoryIndex[key] = miss
-                        persistIndexLocked()
-                    }
                     null
                 }
             }
         }
 
-    suspend fun searchCandidates(rawQuery: String, rawTmdbKey: String): MetadataSearchResult =
+    suspend fun searchCandidates(rawQuery: String): MetadataSearchResult =
         withContext(Dispatchers.IO) {
-            val tmdbKey = normalizeKey(rawTmdbKey)
-            if (tmdbKey.isBlank()) {
-                return@withContext MetadataSearchResult(
-                    items = emptyList(),
-                    error = "Añade tu clave gratuita de themoviedb.org en Ajustes."
-                )
-            }
             val cleaned = rawQuery.trim()
-            if (cleaned.length < 2) {
-                return@withContext MetadataSearchResult(emptyList(), null)
-            }
+            if (cleaned.length < 2) return@withContext MetadataSearchResult(emptyList(), null)
+
             val parsed = MediaTitleParser.parse(cleaned)
             val query = ParsedMediaQuery(
                 title = parsed.title.ifBlank { cleaned },
@@ -423,39 +488,65 @@ class MediaMetadataRepository(context: Context) {
             val tempKey = "search_${sha256Short(cleaned.lowercase(Locale.ROOT))}"
 
             val dedup = LinkedHashMap<String, Pair<Int, MediaMetadata>>()
-            var fatalError: String? = null
+            var anySuccess = false
 
-            fun merge(res: TmdbQueryResult) {
-                if (res.error != null) {
-                    fatalError = res.error
-                    return
+            fun addHit(hit: MediaMetadata, score: Int) {
+                val idKey = if (hit.externalId.isNotBlank()) {
+                    hit.externalId
+                } else {
+                    "${hit.kind}|${normalizeTitle(hit.title)}|${hit.year ?: 0}"
                 }
-                res.hits.forEach { (idKey, pair) ->
-                    val prev = dedup[idKey]
-                    if (prev == null || pair.first > prev.first ||
-                        (pair.second.overview.isNotBlank() && prev.second.overview.isBlank())
-                    ) {
-                        dedup[idKey] = pair
+                val prev = dedup[idKey]
+                if (prev == null || score > prev.first ||
+                    (prev.second.posterUrl.isBlank() && hit.posterUrl.isNotBlank())
+                ) {
+                    val merged = if (prev != null) {
+                        hit.copy(
+                            posterUrl = hit.posterUrl.ifBlank { prev.second.posterUrl },
+                            genre = hit.genre.ifBlank { prev.second.genre },
+                            rating = hit.rating ?: prev.second.rating,
+                            overview = hit.overview.ifBlank { prev.second.overview }
+                        )
+                    } else {
+                        hit
                     }
+                    dedup[idKey] = maxOf(score, prev?.first ?: score) to merged
                 }
             }
 
-            // 1. Búsqueda principal multi en español
-            merge(queryTmdbEndpoint(tempKey, query, tmdbKey, "/3/search/multi", "es-ES", forcedType = null, useYear = false))
-
-            // 2. Si el usuario incluyó año, añadir búsqueda específica filtrada por año
-            if (query.year != null && fatalError == null) {
-                merge(queryTmdbEndpoint(tempKey, query, tmdbKey, "/3/search/movie", "es-ES", forcedType = "movie", useYear = true))
-                merge(queryTmdbEndpoint(tempKey, query, tmdbKey, "/3/search/tv", "es-ES", forcedType = "tv", useYear = true))
+            // 1. Cinemeta películas y series (póster vertical real + imdb_id)
+            runCatching {
+                val mv = searchCinemetaCatalog(tempKey, query, "movie")
+                anySuccess = true
+                mv.forEach { (s, m) -> addHit(m, s) }
+            }
+            runCatching {
+                val tv = searchCinemetaCatalog(tempKey, query, "series")
+                anySuccess = true
+                tv.forEach { (s, m) -> addHit(m, s) }
             }
 
-            // 3. Si hay pocos resultados, completar con en-US (útil para títulos en inglés)
-            if (dedup.size < 4 && fatalError == null) {
-                merge(queryTmdbEndpoint(tempKey, query, tmdbKey, "/3/search/multi", "en-US", forcedType = null, useYear = false))
+            // 2. IMDb Suggestion (excelente soporte para títulos en español)
+            runCatching {
+                val imdb = searchImdbSuggestion(tempKey, query)
+                anySuccess = true
+                imdb.forEach { (s, m) -> addHit(m, s) }
             }
 
-            if (dedup.isEmpty() && fatalError != null) {
-                return@withContext MetadataSearchResult(emptyList(), fatalError)
+            // 3. Respaldo ligero TVmaze si no hay coincidencias
+            if (dedup.isEmpty()) {
+                runCatching {
+                    val tvm = searchTvmazeList(tempKey, query, 5)
+                    anySuccess = true
+                    tvm.forEachIndexed { idx, m -> addHit(m, 30 - idx * 3) }
+                }
+            }
+
+            if (dedup.isEmpty() && !anySuccess) {
+                return@withContext MetadataSearchResult(
+                    emptyList(),
+                    "Sin conexión con los catálogos públicos. Comprueba la red del televisor."
+                )
             }
 
             val items = dedup.values
@@ -468,15 +559,37 @@ class MediaMetadataRepository(context: Context) {
     suspend fun applyManualOverride(fileName: String, candidate: MediaMetadata): MediaMetadata =
         withContext(Dispatchers.IO) {
             val ovKey = overrideKeyForFile(fileName)
-            val savedPath = if (candidate.posterUrl.isNotBlank()) {
-                downloadPosterToDisk(ovKey, candidate.posterUrl, forceOverwrite = true)
+            var enriched = candidate
+
+            // Enriquecer detalles completos desde Cinemeta y sinopsis en español desde Wikipedia ES
+            if (enriched.externalId.startsWith("tt")) {
+                runCatching {
+                    val meta = fetchCinemetaMeta(ovKey, enriched.externalId, enriched.kind)
+                    if (meta != null) {
+                        enriched = enriched.copy(
+                            genre = meta.genre.ifBlank { enriched.genre },
+                            rating = meta.rating ?: enriched.rating,
+                            overview = meta.overview.ifBlank { enriched.overview },
+                            posterUrl = enriched.posterUrl.ifBlank { meta.posterUrl },
+                            year = enriched.year ?: meta.year
+                        )
+                    }
+                }
+            }
+            val esPlot = fetchWikipediaSpanishSynopsis(enriched.title, enriched.year, enriched.kind == "tv")
+            if (esPlot.isNotBlank()) {
+                enriched = enriched.copy(overview = esPlot)
+            }
+
+            val savedPath = if (enriched.posterUrl.isNotBlank()) {
+                downloadPosterToDisk(ovKey, enriched.posterUrl, forceOverwrite = true)
             } else {
                 ""
             }
-            val finalMeta = candidate.copy(
+            val finalMeta = enriched.copy(
                 cacheKey = ovKey,
                 posterPath = savedPath,
-                source = "TMDB",
+                source = enriched.source.ifBlank { "Manual" },
                 fetchedAt = System.currentTimeMillis(),
                 notFound = false,
                 manualOverride = true
@@ -504,186 +617,349 @@ class MediaMetadataRepository(context: Context) {
         }
     }
 
-    private data class TmdbQueryResult(
-        val hits: Map<String, Pair<Int, MediaMetadata>>,
-        val error: String? = null
-    )
+    private fun fetchOnlineNoKey(key: String, parsed: ParsedMediaQuery): MediaMetadata? {
+        val candidates = LinkedHashMap<String, Pair<Int, MediaMetadata>>()
 
-    private fun searchTmdbAuto(key: String, parsed: ParsedMediaQuery, tmdbKey: String): MetadataSearchResult {
-        val primaryPath = if (parsed.isSeries) "/3/search/tv" else "/3/search/movie"
-        val primaryType = if (parsed.isSeries) "tv" else "movie"
-
-        val attempts = buildList<Triple<String, String, Pair<Boolean, String?>>> {
-            if (parsed.year != null) add(Triple(primaryPath, "es-ES", true to primaryType))
-            add(Triple(primaryPath, "es-ES", false to primaryType))
-            add(Triple("/3/search/multi", "es-ES", false to null))
-            add(Triple(primaryPath, "en-US", false to primaryType))
-        }
-
-        val collected = LinkedHashMap<String, Pair<Int, MediaMetadata>>()
-        var lastError: String? = null
-
-        for ((path, lang, yearAndType) in attempts) {
-            val (useYear, forcedType) = yearAndType
-            val res = queryTmdbEndpoint(key, parsed, tmdbKey, path, lang, forcedType, useYear)
-            if (res.error != null) {
-                lastError = res.error
-                if (res.error.contains("401")) break
-                continue
-            }
-            res.hits.forEach { (idKey, pair) ->
-                val prev = collected[idKey]
-                if (prev == null || pair.first > prev.first) {
-                    collected[idKey] = pair
+        fun merge(list: List<Pair<Int, MediaMetadata>>) {
+            list.forEach { (score, item) ->
+                val idKey = if (item.externalId.isNotBlank()) {
+                    item.externalId
+                } else {
+                    "${item.kind}|${normalizeTitle(item.title)}|${item.year ?: 0}"
+                }
+                val prev = candidates[idKey]
+                if (prev == null || score > prev.first ||
+                    (prev.second.posterUrl.isBlank() && item.posterUrl.isNotBlank())
+                ) {
+                    candidates[idKey] = maxOf(score, prev?.first ?: score) to (
+                        if (prev != null) item.copy(
+                            posterUrl = item.posterUrl.ifBlank { prev.second.posterUrl },
+                            genre = item.genre.ifBlank { prev.second.genre },
+                            rating = item.rating ?: prev.second.rating,
+                            overview = item.overview.ifBlank { prev.second.overview }
+                        ) else item
+                    )
                 }
             }
-            if (collected.values.any { it.first >= 70 }) break
-            if (collected.isNotEmpty() && path != primaryPath) break
         }
 
-        if (collected.isEmpty() && lastError != null) {
-            return MetadataSearchResult(emptyList(), lastError)
+        // Prioridad: Cinemeta del tipo esperado + IMDb Suggestion (para títulos en español)
+        val primaryType = if (parsed.isSeries) "series" else "movie"
+        val secondaryType = if (parsed.isSeries) "movie" else "series"
+        merge(searchCinemetaCatalog(key, parsed, primaryType))
+        merge(searchImdbSuggestion(key, parsed))
+        if (candidates.isEmpty()) {
+            merge(searchCinemetaCatalog(key, parsed, secondaryType))
         }
-        return MetadataSearchResult(
-            items = collected.values.sortedByDescending { it.first }.map { it.second }.take(6),
-            error = null
+
+        var best = candidates.values.maxByOrNull { it.first }?.second
+        if (best == null && parsed.isSeries) {
+            best = searchTvmazeList(key, parsed, 1).firstOrNull()
+        }
+        if (best == null) return null
+
+        // Completar nota IMDb, géneros y sinopsis en inglés (respaldo) desde Cinemeta meta
+        if (best.externalId.startsWith("tt")) {
+            val full = fetchCinemetaMeta(key, best.externalId, best.kind)
+            if (full != null) {
+                best = best.copy(
+                    genre = full.genre.ifBlank { best.genre },
+                    rating = full.rating ?: best.rating,
+                    overview = full.overview.ifBlank { best.overview },
+                    posterUrl = best.posterUrl.ifBlank { full.posterUrl },
+                    year = best.year ?: full.year
+                )
+            }
+        }
+
+        // Enriquecer sinopsis en español desde Wikipedia ES (con respaldo en inglés si no hay artículo)
+        val esPlot = fetchWikipediaSpanishSynopsis(best.title, best.year, best.kind == "tv")
+        if (esPlot.isNotBlank()) {
+            best = best.copy(overview = esPlot)
+        } else if (best.title != parsed.title) {
+            val altEsPlot = fetchWikipediaSpanishSynopsis(parsed.title, parsed.year, parsed.isSeries)
+            if (altEsPlot.isNotBlank()) {
+                best = best.copy(overview = altEsPlot)
+            }
+        }
+
+        return best
+    }
+
+    private fun searchCinemetaCatalog(
+        key: String,
+        parsed: ParsedMediaQuery,
+        cinemetaType: String // "movie" | "series"
+    ): List<Pair<Int, MediaMetadata>> {
+        val encoded = URLEncoder.encode(parsed.title, "UTF-8").replace("+", "%20")
+        val url = "https://v3-cinemeta.strem.io/catalog/$cinemetaType/top/search=$encoded.json"
+        val body = httpGet(url) ?: return emptyList()
+        val metas = runCatching { JSONObject(body).optJSONArray("metas") }.getOrNull() ?: return emptyList()
+        val kind = if (cinemetaType == "series") "tv" else "movie"
+        val normQuery = normalizeTitle(parsed.title)
+
+        val out = mutableListOf<Pair<Int, MediaMetadata>>()
+        for (i in 0 until minOf(metas.length(), 10)) {
+            val obj = metas.optJSONObject(i) ?: continue
+            val imdbId = obj.optString("imdb_id", "").ifBlank { obj.optString("id", "") }
+            val name = obj.optString("name", "").trim()
+            if (name.isBlank()) continue
+            val releaseInfo = obj.optString("releaseInfo", "").ifBlank { obj.optString("year", "") }
+            val year = Regex("(19\\d{2}|20\\d{2})").find(releaseInfo)?.groupValues?.get(1)?.toIntOrNull()
+            val posterUrl = obj.optString("poster", "").trim()
+            val rating = obj.optString("imdbRating", "").toDoubleOrNull()?.takeIf { it > 0.0 }
+            val desc = obj.optString("description", "").trim()
+            val genresArr = obj.optJSONArray("genres")
+            val genres = buildList {
+                if (genresArr != null) {
+                    for (g in 0 until minOf(genresArr.length(), 2)) {
+                        val txt = genresArr.optString(g, "").trim()
+                        if (txt.isNotBlank()) add(txt)
+                    }
+                }
+            }.joinToString(", ")
+
+            val score = scoreMatch(normQuery, name, parsed.year, year, parsed.isSeries, kind == "tv", posterUrl.isNotBlank(), i)
+            out.add(
+                score to MediaMetadata(
+                    cacheKey = key,
+                    title = name,
+                    year = year,
+                    kind = kind,
+                    genre = genres,
+                    rating = rating,
+                    overview = desc,
+                    posterUrl = posterUrl,
+                    source = "Cinemeta",
+                    externalId = imdbId
+                )
+            )
+        }
+        return out
+    }
+
+    private fun fetchCinemetaMeta(key: String, imdbId: String, kind: String): MediaMetadata? {
+        val typeSeg = if (kind == "tv") "series" else "movie"
+        val url = "https://v3-cinemeta.strem.io/meta/$typeSeg/$imdbId.json"
+        val body = httpGet(url) ?: return null
+        val obj = runCatching { JSONObject(body).optJSONObject("meta") }.getOrNull() ?: return null
+        val name = obj.optString("name", "").trim()
+        val releaseInfo = obj.optString("releaseInfo", "").ifBlank { obj.optString("year", "") }
+        val year = Regex("(19\\d{2}|20\\d{2})").find(releaseInfo)?.groupValues?.get(1)?.toIntOrNull()
+        val rating = obj.optString("imdbRating", "").toDoubleOrNull()?.takeIf { it > 0.0 }
+        val desc = obj.optString("description", "").trim()
+        val posterUrl = obj.optString("poster", "").trim()
+        val genresArr = obj.optJSONArray("genres")
+        val genres = buildList {
+            if (genresArr != null) {
+                for (g in 0 until minOf(genresArr.length(), 2)) {
+                    val txt = genresArr.optString(g, "").trim()
+                    if (txt.isNotBlank()) add(txt)
+                }
+            }
+        }.joinToString(", ")
+        return MediaMetadata(
+            cacheKey = key,
+            title = name,
+            year = year,
+            kind = kind,
+            genre = genres,
+            rating = rating,
+            overview = desc,
+            posterUrl = posterUrl,
+            source = "Cinemeta",
+            externalId = imdbId
         )
     }
 
-    private fun queryTmdbEndpoint(
-        key: String,
-        parsed: ParsedMediaQuery,
-        tmdbKey: String,
-        path: String,
-        language: String,
-        forcedType: String?,
-        useYear: Boolean
-    ): TmdbQueryResult {
-        val params = linkedMapOf(
-            "query" to parsed.title,
-            "language" to language,
-            "include_adult" to "false"
-        )
-        if (useYear && parsed.year != null) {
-            if (path == "/3/search/tv") {
-                params["first_air_date_year"] = parsed.year.toString()
-            } else if (path == "/3/search/movie") {
-                params["year"] = parsed.year.toString()
+    private fun searchImdbSuggestion(key: String, parsed: ParsedMediaQuery): List<Pair<Int, MediaMetadata>> {
+        val cleanQuery = parsed.title.trim()
+        if (cleanQuery.length < 2) return emptyList()
+        val encoded = URLEncoder.encode(cleanQuery, "UTF-8").replace("+", "%20")
+        val url = "https://v3.sg.media-imdb.com/suggestion/x/$encoded.json"
+        val body = httpGet(url) ?: return emptyList()
+        val arr = runCatching { JSONObject(body).optJSONArray("d") }.getOrNull() ?: return emptyList()
+        val normQuery = normalizeTitle(cleanQuery)
+
+        val out = mutableListOf<Pair<Int, MediaMetadata>>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id", "")
+            if (!id.startsWith("tt")) continue // solo películas/series, omitir actores/personas
+            val qid = obj.optString("qid", "").lowercase(Locale.ROOT)
+            val qType = obj.optString("q", "").lowercase(Locale.ROOT)
+            val isTv = qid.contains("tv") || qType.contains("tv series") || qType.contains("mini")
+            val isMovie = qid.contains("movie") || qType.contains("feature") || qType.contains("video")
+            if (!isTv && !isMovie) continue
+
+            val title = obj.optString("l", "").trim()
+            if (title.isBlank()) continue
+            val year = obj.optInt("y", 0).takeIf { it in 1900..2035 }
+            val imgArr = obj.optJSONArray("i")
+            val rawPoster = imgArr?.optString(0, "").orEmpty().trim()
+            val posterUrl = if (rawPoster.contains("._V1_.")) {
+                rawPoster.replace("._V1_.", "._V1_UX342_.")
+            } else {
+                rawPoster
             }
-        }
-        val (url, headers) = buildTmdbAuth(path, params, tmdbKey)
-        val resp = httpGetWithStatus(url, headers)
-        if (resp.code !in 200..299 || resp.body == null) {
-            val msg = when (resp.code) {
-                401 -> "Clave o token TMDB inválido (HTTP 401)."
-                429 -> "Límite temporal de TMDB (HTTP 429). Intenta en unos segundos."
-                0 -> "Sin conexión con themoviedb.org."
-                else -> "Error de themoviedb.org (HTTP ${resp.code})."
-            }
-            return TmdbQueryResult(emptyMap(), msg)
-        }
+            val cast = obj.optString("s", "").trim()
+            val kind = if (isTv) "tv" else "movie"
 
-        return runCatching {
-            val results = JSONObject(resp.body).optJSONArray("results") ?: return TmdbQueryResult(emptyMap())
-            val normQuery = normalizeTitle(parsed.title)
-            val hits = LinkedHashMap<String, Pair<Int, MediaMetadata>>()
-
-            for (i in 0 until results.length()) {
-                val obj = results.optJSONObject(i) ?: continue
-                val mediaType = forcedType ?: obj.optString("media_type", "")
-                if (mediaType != "movie" && mediaType != "tv") continue
-                val tmdbId = obj.optInt("id", 0)
-                if (tmdbId <= 0) continue
-
-                val title = obj.optString("title", "").ifBlank { obj.optString("name", "") }.trim()
-                val origTitle = obj.optString("original_title", "").ifBlank { obj.optString("original_name", "") }.trim()
-                if (title.isBlank()) continue
-
-                val date = obj.optString("release_date", "").ifBlank { obj.optString("first_air_date", "") }
-                val year = date.take(4).toIntOrNull()
-                val normTitle = normalizeTitle(title)
-                val normOrig = normalizeTitle(origTitle)
-
-                var score = 0
-                if (parsed.isSeries && mediaType == "tv") score += 25
-                if (!parsed.isSeries && mediaType == "movie") score += 25
-
-                when {
-                    normTitle == normQuery || (normOrig.isNotBlank() && normOrig == normQuery) -> score += 55
-                    normTitle.startsWith(normQuery) || (normOrig.isNotBlank() && normOrig.startsWith(normQuery)) -> score += 30
-                    normTitle.contains(normQuery) || (normOrig.isNotBlank() && normOrig.contains(normQuery)) -> score += 18
-                }
-
-                if (parsed.year != null && year != null) {
-                    val diff = abs(year - parsed.year)
-                    score += when {
-                        diff == 0 -> 55
-                        diff == 1 -> 25
-                        diff <= 3 -> 0
-                        else -> -minOf(diff * 2, 24)
-                    }
-                }
-
-                val posterPathRel = obj.optString("poster_path", "")
-                val hasPoster = posterPathRel.isNotBlank() && posterPathRel != "null"
-                if (hasPoster) score += 15
-                val posterUrl = if (hasPoster) "https://image.tmdb.org/t/p/w342$posterPathRel" else ""
-
-                val voteCount = obj.optInt("vote_count", 0)
-                if (voteCount > 0) {
-                    score += minOf(18, (log10(voteCount + 1.0) * 6.0).toInt())
-                }
-                val popularity = obj.optDouble("popularity", 0.0)
-                if (popularity > 1.0) {
-                    score += minOf(10, (popularity / 20.0).toInt())
-                }
-                if (language == "es-ES") score += 5
-
-                val genreText = mapGenresEs(obj.optJSONArray("genre_ids"), mediaType)
-                val rating = obj.optDouble("vote_average", -1.0).takeIf { it > 0.0 && voteCount > 0 }
-                val overview = obj.optString("overview", "").trim()
-
-                hits["$mediaType:$tmdbId"] = score to MediaMetadata(
+            val score = scoreMatch(normQuery, title, parsed.year, year, parsed.isSeries, isTv, posterUrl.isNotBlank(), i)
+            out.add(
+                score to MediaMetadata(
                     cacheKey = key,
                     title = title,
                     year = year,
-                    kind = mediaType,
-                    genre = genreText,
-                    rating = rating,
-                    overview = overview,
+                    kind = kind,
+                    genre = if (isTv) "Serie" else "Película",
+                    overview = if (cast.isNotBlank()) "Reparto: $cast" else "",
                     posterUrl = posterUrl,
-                    source = "TMDB"
+                    source = "IMDb",
+                    externalId = id
                 )
-            }
-            TmdbQueryResult(hits, null)
-        }.getOrElse {
-            TmdbQueryResult(emptyMap(), "Respuesta inesperada de themoviedb.org.")
+            )
         }
+        return out
     }
 
-    private fun isBearerToken(key: String): Boolean =
-        key.startsWith("eyJ") || key.length > 40
+    private fun searchTvmazeList(key: String, parsed: ParsedMediaQuery, limit: Int): List<MediaMetadata> {
+        val q = URLEncoder.encode(parsed.title, "UTF-8")
+        val url = "https://api.tvmaze.com/search/shows?q=$q"
+        val body = httpGet(url) ?: return emptyList()
+        val arr = runCatching { JSONArray(body) }.getOrNull() ?: return emptyList()
 
-    private fun buildTmdbAuth(
-        path: String,
-        queryParams: Map<String, String>,
-        key: String
-    ): Pair<String, Map<String, String>> {
-        val params = LinkedHashMap<String, String>(queryParams)
-        val headers = if (isBearerToken(key)) {
-            mapOf("Authorization" to "Bearer $key")
-        } else {
-            params["api_key"] = key
-            emptyMap()
+        val list = mutableListOf<MediaMetadata>()
+        for (i in 0 until minOf(arr.length(), limit)) {
+            val wrapper = arr.optJSONObject(i) ?: continue
+            val obj = wrapper.optJSONObject("show") ?: continue
+            val name = obj.optString("name", "").trim()
+            if (name.isBlank()) continue
+            val genresArr = obj.optJSONArray("genres")
+            val genreList = buildList {
+                if (genresArr != null) {
+                    for (gIdx in 0 until minOf(genresArr.length(), 2)) {
+                        val g = genresArr.optString(gIdx, "").trim()
+                        if (g.isNotBlank()) add(g)
+                    }
+                }
+            }
+            val imageObj = obj.optJSONObject("image")
+            val posterUrl = imageObj?.optString("medium", "").orEmpty()
+                .ifBlank { imageObj?.optString("original", "").orEmpty() }
+            val ratingObj = obj.optJSONObject("rating")
+            val rating = ratingObj?.optDouble("average", -1.0)?.takeIf { it > 0.0 }
+            val rawSummary = obj.optString("summary", "")
+            val cleanSummary = rawSummary.replace(htmlRegex, " ").replace(whitespaceRegex, " ").trim()
+            val year = obj.optString("premiered", "").take(4).toIntOrNull()
+            val externals = obj.optJSONObject("externals")
+            val imdbId = externals?.optString("imdb", "").orEmpty().takeIf { it.startsWith("tt") }.orEmpty()
+
+            list.add(
+                MediaMetadata(
+                    cacheKey = key,
+                    title = name,
+                    year = year,
+                    kind = "tv",
+                    genre = genreList.joinToString(", "),
+                    rating = rating,
+                    overview = cleanSummary,
+                    posterUrl = posterUrl,
+                    source = "Cinemeta",
+                    externalId = imdbId
+                )
+            )
         }
-        val queryStr = if (params.isEmpty()) {
-            ""
-        } else {
-            "?" + params.entries.joinToString("&") { (k, v) ->
-                "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        return list
+    }
+
+    private fun fetchWikipediaSpanishSynopsis(title: String, year: Int?, isSeries: Boolean): String {
+        if (title.isBlank()) return ""
+        val typeHint = if (isSeries) "serie de televisión" else "película"
+        val searchTerm = buildString {
+            append(title)
+            if (year != null) append(" $year")
+            append(" $typeHint")
+        }
+        val encodedSearch = URLEncoder.encode(searchTerm, "UTF-8")
+        val searchUrl = "https://es.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encodedSearch&srlimit=5&format=json&utf8=1"
+        val searchBody = httpGet(searchUrl) ?: return ""
+        val hits = runCatching {
+            JSONObject(searchBody).optJSONObject("query")?.optJSONArray("search")
+        }.getOrNull() ?: return ""
+
+        val normTarget = normalizeTitle(title)
+        var chosenPage = ""
+        var bestScore = 0
+
+        for (i in 0 until hits.length()) {
+            val h = hits.optJSONObject(i) ?: continue
+            val pageTitle = h.optString("title", "").trim()
+            if (pageTitle.isBlank() || pageTitle.contains("desambiguación", ignoreCase = true)) continue
+            val snippet = h.optString("snippet", "").replace(htmlRegex, " ").lowercase(Locale.ROOT)
+            val normPage = normalizeTitle(pageTitle)
+
+            val isMediaArticle = MEDIA_KEYWORDS_ES.any { kw -> snippet.contains(kw) } ||
+                pageTitle.contains("película", ignoreCase = true) ||
+                pageTitle.contains("serie", ignoreCase = true)
+            if (!isMediaArticle) continue
+
+            var score = 0
+            if (normPage == normTarget || normPage.startsWith("$normTarget ")) score += 50
+            else if (normPage.contains(normTarget)) score += 25
+            if (year != null && (snippet.contains(year.toString()) || pageTitle.contains(year.toString()))) {
+                score += 35
+            }
+            if (score > bestScore) {
+                bestScore = score
+                chosenPage = pageTitle
             }
         }
-        return "https://api.themoviedb.org$path$queryStr" to headers
+
+        if (chosenPage.isBlank() || bestScore < 25) return ""
+        val encodedPage = URLEncoder.encode(chosenPage.replace(' ', '_'), "UTF-8").replace("+", "%20")
+        val summaryUrl = "https://es.wikipedia.org/api/rest_v1/page/summary/$encodedPage"
+        val summaryBody = httpGet(summaryUrl) ?: return ""
+        val obj = runCatching { JSONObject(summaryBody) }.getOrNull() ?: return ""
+        if (obj.optString("type", "") != "standard") return ""
+        val extract = obj.optString("extract", "").trim()
+        val description = obj.optString("description", "").lowercase(Locale.ROOT)
+        val combined = "$description ${extract.lowercase(Locale.ROOT)}"
+        if (MEDIA_KEYWORDS_ES.none { kw -> combined.contains(kw) }) return ""
+        if (extract.length < 30) return ""
+        return extract.replace(whitespaceRegex, " ").take(380)
+    }
+
+    private fun scoreMatch(
+        normQuery: String,
+        candidateTitle: String,
+        wantedYear: Int?,
+        candidateYear: Int?,
+        wantedSeries: Boolean,
+        candidateSeries: Boolean,
+        hasPoster: Boolean,
+        rankIndex: Int
+    ): Int {
+        val normTitle = normalizeTitle(candidateTitle)
+        var score = 0
+        when {
+            normTitle == normQuery -> score += 55
+            normTitle.startsWith(normQuery) -> score += 32
+            normTitle.contains(normQuery) -> score += 18
+        }
+        if (wantedSeries == candidateSeries) score += 22
+        if (wantedYear != null && candidateYear != null) {
+            val diff = abs(candidateYear - wantedYear)
+            score += when {
+                diff == 0 -> 50
+                diff == 1 -> 22
+                diff <= 3 -> 0
+                else -> -minOf(diff * 2, 24)
+            }
+        }
+        if (hasPoster) score += 14
+        score += maxOf(0, 12 - rankIndex * 2)
+        return score
     }
 
     private fun normalizeTitle(raw: String): String =
@@ -693,18 +969,23 @@ class MediaMetadataRepository(context: Context) {
             .replace(whitespaceRegex, " ")
             .trim()
 
-    private fun mapGenresEs(arr: JSONArray?, mediaType: String): String {
-        if (arr != null && arr.length() > 0) {
-            val mapped = buildList {
-                for (i in 0 until arr.length()) {
-                    val name = TMDB_GENRES_ES[arr.optInt(i, -1)]
-                    if (name != null && name !in this) add(name)
-                    if (size >= 2) break
-                }
+    private fun savePosterBytesToDisk(key: String, bytes: ByteArray): String {
+        val target = File(posterDir, "${sha256Short(key)}.jpg")
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return ""
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, 360, 540)
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
-            if (mapped.isNotEmpty()) return mapped.joinToString(", ")
-        }
-        return if (mediaType == "tv") "Serie" else "Película"
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return ""
+            target.outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            }
+            bmp.recycle()
+            if (target.length() > 512L) target.absolutePath else ""
+        }.getOrDefault("")
     }
 
     private fun downloadPosterToDisk(key: String, urlStr: String, forceOverwrite: Boolean = false): String {
@@ -735,9 +1016,7 @@ class MediaMetadataRepository(context: Context) {
         MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
             .take(12).joinToString("") { "%02x".format(it) }
 
-    private data class HttpResponse(val code: Int, val body: String?)
-
-    private fun httpGetWithStatus(urlStr: String, extraHeaders: Map<String, String> = emptyMap()): HttpResponse {
+    private fun httpGet(urlStr: String): String? {
         return runCatching {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -745,18 +1024,15 @@ class MediaMetadataRepository(context: Context) {
                 readTimeout = 8000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
-                extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             conn.useDisconnect {
-                val code = conn.responseCode
-                val body = if (code in 200..299) {
+                if (conn.responseCode in 200..299) {
                     conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 } else {
                     null
                 }
-                HttpResponse(code, body)
             }
-        }.getOrDefault(HttpResponse(0, null))
+        }.getOrNull()
     }
 
     private inline fun <T> HttpURLConnection.useDisconnect(block: () -> T): T =
@@ -791,37 +1067,13 @@ class MediaMetadataRepository(context: Context) {
     }
 
     companion object {
-        private const val USER_AGENT = "KinevoTV/1.5.1"
+        private const val USER_AGENT = "KinevoTV/1.6.0 (Android TV video player)"
         private const val NEGATIVE_TTL_MS = 24L * 60L * 60L * 1000L
-
-        private val TMDB_GENRES_ES = mapOf(
-            28 to "Acción",
-            12 to "Aventuras",
-            16 to "Animación",
-            35 to "Comedia",
-            80 to "Crimen",
-            99 to "Documental",
-            18 to "Drama",
-            10751 to "Familia",
-            14 to "Fantasía",
-            36 to "Historia",
-            27 to "Terror",
-            10402 to "Música",
-            9648 to "Misterio",
-            10749 to "Romance",
-            878 to "Ciencia ficción",
-            10770 to "TV Movie",
-            53 to "Suspense",
-            10752 to "Bélica",
-            37 to "Western",
-            10759 to "Acción y aventura",
-            10762 to "Infantil",
-            10763 to "Noticias",
-            10764 to "Reality",
-            10765 to "Sci-Fi y fantasía",
-            10766 to "Telenovela",
-            10767 to "Entrevistas",
-            10768 to "Guerra y política"
+        private val CURRENT_SOURCES = setOf("Local", "Cinemeta", "IMDb")
+        private val MEDIA_KEYWORDS_ES = listOf(
+            "película", "pelicula", "serie de televisión", "serie", "film",
+            "documental", "animación", "animada", "dirigida por", "protagonizada",
+            "estrenada", "miniserie", "cortometraje"
         )
     }
 }
